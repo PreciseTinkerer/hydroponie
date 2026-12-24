@@ -1,0 +1,39 @@
+# Licence of each file, in REUSE format (https://reuse.software). When several blocks match the same file, the
+# LAST one wins: from the most general to the most specific.
+version = 1
+
+# Circuit board: schematic, PCB, fabrication, library
+[[annotations]]
+path = "kicad/**"
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Precise Tinkerer"
+SPDX-License-Identifier = "CERN-OHL-S-2.0"
+
+# 3D models and their sources (SolidCraft, 3MF, STEP, OpenSCAD, build scripts): as on Printables
+[[annotations]]
+path = "models/**"
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Precise Tinkerer"
+SPDX-License-Identifier = "LicenseRef-OCL-1.1-GAtt-1"
+
+# Code: ESPHome firmware, Home Assistant packages, board scripts, shared Python modules
+[[annotations]]
+path = ["firmware/**", "home-assistant/**", "kicad/**/*.py", "kicad/**/*.sh", "kicad/reservoir-board/firmware/**",
+        "models/tools/**", "README.md", "REUSE.toml", "**/.gitignore"]
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Precise Tinkerer"
+SPDX-License-Identifier = "MIT"
+
+# Third party: official Espressif 3D model (github.com/espressif/kicad-libraries)
+[[annotations]]
+path = "kicad/reservoir-board/3d/ESP32-C6-MINI-1.step"
+precedence = "override"
+SPDX-FileCopyrightText = "Espressif Systems"
+SPDX-License-Identifier = "CC-BY-SA-4.0 WITH KiCad-libraries-exception"
+
+# Third party: Adafruit 3D model, taken as is
+[[annotations]]
+path = "models/components/hydraulics/kamoer-nkp-da-s06b.sc"
+precedence = "override"
+SPDX-FileCopyrightText = "Adafruit Industries"
+SPDX-License-Identifier = "LicenseRef-Adafruit"

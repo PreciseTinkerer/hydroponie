@@ -1,0 +1,154 @@
+# =============================================================================
+#  Atlas probes (pH, EC, RTD): location, measurements per reservoir,
+#  manual entry when the probes are elsewhere
+# =============================================================================
+
+input_select:
+  # A single set of Atlas probes for two reservoirs: this helper tells where they
+  # are soaking. Without it, the dashboard would show the reservoir C reading under
+  # the A label, and a dosing decision would be made on the wrong tank.
+  # Deliberately no "initial": the value must survive a Home Assistant
+  # restart, otherwise it comes back wrong without anyone noticing.
+  emplacement_sondes:
+    name: Emplacement des sondes
+    options:
+      - Reservoir A
+      - Reservoir C
+      - Hors eau
+    icon: mdi:map-marker-radius
+
+input_number:
+  ec_reservoir_a:
+    name: EC Reservoir A
+    min: 0.0
+    max: 4.0
+    step: 0.1
+    unit_of_measurement: mS/cm
+    icon: mdi:flash
+  ph_reservoir_a:
+    name: pH Reservoir A
+    min: 4.0
+    max: 8.0
+    step: 0.1
+    icon: mdi:ph
+  ec_reservoir_c:
+    name: EC Reservoir C
+    min: 0.0
+    max: 5.0
+    step: 0.1
+    unit_of_measurement: mS/cm
+    icon: mdi:flash
+  ph_reservoir_c:
+    name: pH Reservoir C
+    min: 4.0
+    max: 8.0
+    step: 0.1
+    icon: mdi:ph
+
+# =============================================================================
+#  Atlas probe measurements, assigned to a reservoir
+# =============================================================================
+# There is only ONE set of pH / EC / RTD probes for two tanks. The
+# raw sensors sondes_atlas_* therefore tell what the probes read, never
+# what they are soaking in: their history spans the moves from one
+# tank to the other and the dips in calibration solution without saying so.
+#
+# The six sensors below fix that. Each one copies the measurement only
+# when input_select.emplacement_sondes names ITS tank, and becomes
+# unavailable otherwise - so a gap in the graph, never a value
+# assigned to the wrong tank. Same principle as the availability guard
+# on the volumes: a clean gap is better than a wrong, stable number.
+#
+# /!\ This is the ONLY way to qualify a pH measurement. A pH probe in
+# open air shows a perfectly plausible number - 4.09 read on
+# 13/09/2026, probes lying on a table - whereas the EC drops clearly to
+# zero. No test on the value tells a real measurement from a probe in
+# the air. Hence the importance of keeping the input_select up to date.
+#
+# Corollary: these sensors only make sense if the location is right. An
+# input_select forgotten on a tank produces a wrong history, and this time
+# without the slightest outward sign.
+#
+# Units as µ / ° escapes to keep the file in pure ASCII -
+# same convention as the ESPHome YAML, and same reason: PowerShell 5.1 reads
+# a file without BOM as cp1252 and turns every accented character into
+# mojibake.
+template:
+  - sensor:
+      - name: "pH mesure reservoir A"
+        unique_id: ph_mesure_reservoir_a
+        unit_of_measurement: "pH"
+        state_class: measurement
+        icon: mdi:ph
+        # float(-1) covers unknown, unavailable and none in a single test: all
+        # fall to -1, hence below the zero of the EZO circuit without a probe.
+        availability: >
+          {{ states('input_select.emplacement_sondes') == 'Reservoir A'
+             and states('sensor.sondes_atlas_ph') | float(-1) > 0 }}
+        state: >
+          {{ states('sensor.sondes_atlas_ph') | float(0) | round(2) }}
+
+      - name: "EC mesure reservoir A"
+        unique_id: ec_mesure_reservoir_a
+        unit_of_measurement: "µS/cm"
+        state_class: measurement
+        icon: mdi:flash
+        availability: >
+          {{ states('input_select.emplacement_sondes') == 'Reservoir A'
+             and states('sensor.sondes_atlas_ec') | float(-1) > 0 }}
+        # Rounded to an integer: the circuit publishes 428.2 then 428.5 then 428.3
+        # every 15 s, noise nobody reads that would make three recorder
+        # rows where one is enough.
+        state: >
+          {{ states('sensor.sondes_atlas_ec') | float(0) | round(0) | int }}
+
+      - name: "Temperature solution reservoir A"
+        unique_id: temperature_solution_reservoir_a
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state_class: measurement
+        icon: mdi:thermometer-water
+        # The EZO-RTD circuit returns -1023 with no probe connected. The upper bound
+        # at 60 C and the lower bound at 0 C reject this sentinel like any
+        # aberrant reading: a nutrient solution does not freeze or boil.
+        availability: >
+          {% set t = states('sensor.sondes_atlas_temperature_sonde') | float(-1000) %}
+          {{ states('input_select.emplacement_sondes') == 'Reservoir A'
+             and t > 0 and t < 60 }}
+        state: >
+          {{ states('sensor.sondes_atlas_temperature_sonde') | float(0) | round(1) }}
+
+      - name: "pH mesure reservoir C"
+        unique_id: ph_mesure_reservoir_c
+        unit_of_measurement: "pH"
+        state_class: measurement
+        icon: mdi:ph
+        availability: >
+          {{ states('input_select.emplacement_sondes') == 'Reservoir C'
+             and states('sensor.sondes_atlas_ph') | float(-1) > 0 }}
+        state: >
+          {{ states('sensor.sondes_atlas_ph') | float(0) | round(2) }}
+
+      - name: "EC mesure reservoir C"
+        unique_id: ec_mesure_reservoir_c
+        unit_of_measurement: "µS/cm"
+        state_class: measurement
+        icon: mdi:flash
+        availability: >
+          {{ states('input_select.emplacement_sondes') == 'Reservoir C'
+             and states('sensor.sondes_atlas_ec') | float(-1) > 0 }}
+        state: >
+          {{ states('sensor.sondes_atlas_ec') | float(0) | round(0) | int }}
+
+      - name: "Temperature solution reservoir C"
+        unique_id: temperature_solution_reservoir_c
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state_class: measurement
+        icon: mdi:thermometer-water
+        availability: >
+          {% set t = states('sensor.sondes_atlas_temperature_sonde') | float(-1000) %}
+          {{ states('input_select.emplacement_sondes') == 'Reservoir C'
+             and t > 0 and t < 60 }}
+        state: >
+          {{ states('sensor.sondes_atlas_temperature_sonde') | float(0) | round(1) }}

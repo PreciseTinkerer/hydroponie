@@ -1,0 +1,205 @@
+# =============================================================================
+#  Nutrient dosing - ESPHome board doseur-nutriments
+# =============================================================================
+
+input_select:
+  # Deliberately no "initial": the value must survive a restart.
+  # With "initial: Stade 1", every Home Assistant restart brought back
+  # stage 1, and doser_reservoir_c then dosed plants already at stage 2
+  # with the stage 1 ratios (fixed on 31/10/2026). Without it, the state from before the
+  # restart is restored; the very first creation takes the 1st option.
+  stade_reservoir_c:
+    name: Stade Reservoir C
+    options:
+      - Stade 1
+      - Stade 2
+      - Stade 3
+    icon: mdi:sprout-outline
+
+# =============================================================================
+#  Dosing - ESPHome board "doseur-nutriments"
+#
+#  Three building blocks:
+#    doser_une_pompe      single-pump block, waits for the end of the dose
+#    doser_reservoir_a    chains Micro -> Grow -> Bloom for regime A
+#    doser_reservoir_c    same, with the ratios of the active stage
+#
+#  The Micro -> Grow -> Bloom order is structural, not cosmetic: reversing it
+#  makes the nutrients precipitate. The 30 s pauses let the
+#  recirculation mix before the next addition.
+# =============================================================================
+script:
+  doser_une_pompe:
+    alias: "Doser une pompe"
+    description: >
+      Regle le volume sur la carte, lance la pompe et attend la fin de la dose.
+      Un volume nul ou une carte hors ligne interrompent proprement le script.
+    mode: single
+    fields:
+      pompe:
+        name: Pompe
+        description: "Identifiant de la pompe : micro, grow, bloom ou ph_down"
+        required: true
+        example: micro
+        selector:
+          select:
+            options: [micro, grow, bloom, ph_down]
+      volume:
+        name: Volume
+        description: "Volume a distribuer, en mL"
+        required: true
+        example: 25
+        selector:
+          number:
+            min: 0
+            max: 500
+            unit_of_measurement: mL
+    sequence:
+      # Silent board: the next two commands would go nowhere and
+      # waiting for the end of the dose would block the calling script for 10 min.
+      - condition: state
+        entity_id: binary_sensor.doseur_statut
+        state: "on"
+
+      # Nothing to do below 0.5 mL: under this threshold the pump has no time
+      # to reach its running speed, the real volume would bear no relation.
+      - condition: template
+        value_template: "{{ volume | float(0) >= 0.5 }}"
+
+      - action: number.set_value
+        target:
+          entity_id: "number.doseur_volume_{{ pompe }}"
+        data:
+          value: "{{ volume | float(0) | round(1) }}"
+
+      - action: button.press
+        target:
+          entity_id: "button.doseur_doser_{{ pompe }}"
+
+      # Two waits: the first confirms that the pump did start, the
+      # second waits for the end. Without the first, the script would go straight on
+      # reading an "off" that dates from before the press.
+      # The short timeout is deliberately non-blocking: a 1 or 2 mL dose
+      # can be finished before HA even evaluates the condition.
+      - wait_template: "{{ is_state('binary_sensor.doseur_' ~ pompe ~ '_en_cours', 'on') }}"
+        timeout: "00:00:05"
+      - wait_template: "{{ is_state('binary_sensor.doseur_' ~ pompe ~ '_en_cours', 'off') }}"
+        timeout: "00:10:00"
+        continue_on_timeout: false
+
+  doser_reservoir_a:
+    alias: "Doser Reservoir A"
+    description: >
+      Regime "Feuillage Leger" : 10 / 15 / 5 ml pour 10 L, sans stades.
+      Volume pris sur input_number.appoint_eau_reservoir_a.
+    mode: single
+    variables:
+      litres: "{{ states('input_number.appoint_eau_reservoir_a') | float(0) }}"
+      v_micro: "{{ (litres | float(0) * 1.0) | round(1) }}"
+      v_grow: "{{ (litres | float(0) * 1.5) | round(1) }}"
+      v_bloom: "{{ (litres | float(0) * 0.5) | round(1) }}"
+    sequence:
+      - if:
+          - condition: not
+            conditions:
+              - condition: state
+                entity_id: binary_sensor.doseur_statut
+                state: "on"
+        then:
+          - action: logbook.log
+            data:
+              name: Dosage
+              message: "Dosage Réservoir A annulé — la carte doseur est hors ligne"
+              entity_id: input_text.journal_hydroponie
+          - stop: "Carte doseur hors ligne"
+
+      - action: script.doser_une_pompe
+        data:
+          pompe: micro
+          volume: "{{ v_micro }}"
+      - delay: "00:00:30"
+
+      - action: script.doser_une_pompe
+        data:
+          pompe: grow
+          volume: "{{ v_grow }}"
+      - delay: "00:00:30"
+
+      - action: script.doser_une_pompe
+        data:
+          pompe: bloom
+          volume: "{{ v_bloom }}"
+
+      - action: logbook.log
+        data:
+          name: Dosage
+          message: >-
+            Réservoir A dosé pour {{ litres | round(1) }} L —
+            Micro {{ v_micro }} / Grow {{ v_grow }} / Bloom {{ v_bloom }} ml
+          entity_id: input_text.journal_hydroponie
+
+  doser_reservoir_c:
+    alias: "Doser Reservoir C"
+    description: >
+      Regime "Fruits Voraces", ratios fonction de input_select.stade_reservoir_c.
+      Le stade 3 n'a pas de ratio valide : le script refuse de doser.
+    mode: single
+    variables:
+      litres: "{{ states('input_number.appoint_eau_reservoir_c') | float(0) }}"
+      stade: "{{ states('input_select.stade_reservoir_c') }}"
+      # Stage 1: 10 / 15 / 5 per 10 L.  Stage 2: 10 / 10 / 10.
+      v_micro: "{{ (litres | float(0) * 1.0) | round(1) }}"
+      v_grow: "{{ (litres | float(0) * (1.5 if stade == 'Stade 1' else 1.0)) | round(1) }}"
+      v_bloom: "{{ (litres | float(0) * (0.5 if stade == 'Stade 1' else 1.0)) | round(1) }}"
+    sequence:
+      - if:
+          - condition: not
+            conditions:
+              - condition: state
+                entity_id: binary_sensor.doseur_statut
+                state: "on"
+        then:
+          - action: logbook.log
+            data:
+              name: Dosage
+              message: "Dosage Réservoir C annulé — la carte doseur est hors ligne"
+              entity_id: input_text.journal_hydroponie
+          - stop: "Carte doseur hors ligne"
+
+      # No ratio has been validated for stage 3: dosing by guesswork on
+      # plants in full fruiting would do more harm than doing nothing.
+      - if:
+          - condition: template
+            value_template: "{{ stade == 'Stade 3' }}"
+        then:
+          - action: logbook.log
+            data:
+              name: Dosage
+              message: "Dosage Réservoir C refusé — aucun ratio défini pour le stade 3"
+              entity_id: input_text.journal_hydroponie
+          - stop: "Ratios du stade 3 non definis"
+
+      - action: script.doser_une_pompe
+        data:
+          pompe: micro
+          volume: "{{ v_micro }}"
+      - delay: "00:00:30"
+
+      - action: script.doser_une_pompe
+        data:
+          pompe: grow
+          volume: "{{ v_grow }}"
+      - delay: "00:00:30"
+
+      - action: script.doser_une_pompe
+        data:
+          pompe: bloom
+          volume: "{{ v_bloom }}"
+
+      - action: logbook.log
+        data:
+          name: Dosage
+          message: >-
+            Réservoir C dosé pour {{ litres | round(1) }} L ({{ stade }}) —
+            Micro {{ v_micro }} / Grow {{ v_grow }} / Bloom {{ v_bloom }} ml
+          entity_id: input_text.journal_hydroponie

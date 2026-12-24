@@ -1,0 +1,37 @@
+# =============================================================================
+#  Calcium nitrate jug scale (2027 plan)
+#  Shared firmware: common/scale-common.yaml. This file only holds what
+#  differs from one scale to the next. See https://precisetinkerer.com/projets/balances/
+#
+#  Flashed over OTA on 07/12/2026 onto the board of the former pH Up scale
+#  (<ip>, MAC <mac>). See https://precisetinkerer.com/projets/balances/
+# =============================================================================
+
+substitutions:
+  nom: balance-calcium
+  nom_affiche: Balance Calcium
+  # Name shown at the top of the e-paper display (variant E1, models/scale-display/).
+  nom_ecran: "CALCIUM"
+
+  # Product density, in g/L. This is only the STARTING value of the number
+  # "Densite": it is then corrected from Home Assistant, without reflashing.
+  # /!\ 1500 = LIQUID calcium nitrate (reference: 8.7 % N, 12.5 % Ca,
+  # density 1.5). Product not chosen yet: read its data sheet, or weigh 100 mL
+  # in a graduated cylinder.
+  # /!\ restore_value: on a board already in service, the stored value
+  # (1000 from the pH Up) wins over this one. Enter the density in HA after
+  # flashing.
+  # Calcium pump on the doser (Micro - Calcium - Grow - Bloom - pH Down).
+  densite: "1500"
+
+  # ALWAYS_OFF = internal ceramic antenna. ALWAYS_ON ONLY with a
+  # u.FL antenna plugged in: see the warning in the shared file.
+  antenne: ALWAYS_OFF
+
+  # Board API key, taken over from the former pH Up scale file (05/10/2026): HA keeps
+  # the same connection after the OTA.
+  cle_api: !secret balance_calcium_api_key
+
+packages:
+  commun: !include common/scale-common.yaml
+  ecran: !include common/scale-display.yaml

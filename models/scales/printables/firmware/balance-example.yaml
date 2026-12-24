@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: MIT
+# =============================================================================
+#  ESPHome - one scale = one small file with substitutions only.
+#  The real firmware is balance-common.yaml (fully commented).
+#
+#  Put both files in your ESPHome config folder, ideally the common one in a
+#  sub-folder (common/) so the Device Builder does not list it as a device,
+#  and adjust the !include path below.
+#
+#  Calibration is done from Home Assistant, no reflash needed:
+#    1. "Faire le zero"     empty tray (pipe/tubing in place if any)
+#    2. "Masse etalon"      type the known mass in g, press Enter, THEN
+#       "Etalonner"         with that mass on the tray
+#    3. "Tarer bidon vide"  empty jug on the tray (optional)
+#    4. "Densite"           density of the liquid, g/L
+#  Wait ~30 s for the raw reading to settle before each button.
+# =============================================================================
+
+substitutions:
+  nom: balance-exemple
+  nom_affiche: Balance Exemple
+
+  # Liquid density in g/L - starting value only, editable from Home Assistant.
+  # Water = 1000.
+  densite: "1000"
+
+  # ALWAYS_OFF = XIAO internal ceramic antenna.
+  # ALWAYS_ON ONLY with a u.FL antenna actually plugged in: an unloaded u.FL
+  # output costs ~22 dB and the board drops off WiFi (USB reflash needed).
+  antenne: ALWAYS_OFF
+
+  # Generate your own key: https://esphome.io/components/api.html
+  cle_api: !secret balance_exemple_api_key
+
+packages:
+  commun: !include common/balance-common.yaml

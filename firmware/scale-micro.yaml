@@ -1,0 +1,28 @@
+# =============================================================================
+#  Micro nutrient jug scale
+#  Shared firmware: common/scale-common.yaml. This file only holds what
+#  differs from one scale to the next. See https://precisetinkerer.com/projets/balances/
+# =============================================================================
+
+substitutions:
+  nom: balance-micro
+  nom_affiche: Balance Micro
+  # Name shown at the top of the e-paper display (variant E1, models/scale-display/).
+  nom_ecran: "MICRO"
+
+  # Product density, in g/L. This is only the STARTING value of the number
+  # "Densite": it is then corrected from Home Assistant, without reflashing.
+  # Terra Aquatica TriPart Micro HARD WATER (Swiss hard water), 2023 safety
+  # data sheet. Standard Micro would be 1250: do not mix them up.
+  densite: "1108"
+
+  # ALWAYS_OFF = internal ceramic antenna. ALWAYS_ON ONLY with a
+  # u.FL antenna plugged in: see the warning in the shared file.
+  antenne: ALWAYS_OFF
+
+  # API key specific to this scale, randomly generated on 05/10/2026.
+  cle_api: !secret balance_micro_api_key
+
+packages:
+  commun: !include common/scale-common.yaml
+  ecran: !include common/scale-display.yaml

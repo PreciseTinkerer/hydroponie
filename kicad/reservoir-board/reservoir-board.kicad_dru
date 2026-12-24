@@ -1,0 +1,16 @@
+(version 1)
+# Regles de fabrication JLCPCB, 4 couches, 1 oz dehors / 0,5 oz dedans (capacites publiees, avec une petite marge).
+# Pas de regle d'isolement ici : elle primerait sur les classes de pistes (0,2 a 0,25) et sur l'isolement des zones
+# (revue du 04/11/2026). Le minimum general (0,15) est dans les reglages de la carte (outils/carte.py).
+(rule "JLC : piste" (constraint track_width (min 0.15mm)))
+(rule "JLC : percage" (constraint hole_size (min 0.3mm)))
+(rule "JLC : anneau de via" (layer outer) (condition "A.Type == 'Via'") (constraint annular_width (min 0.15mm)))
+(rule "JLC : diametre de via" (constraint via_diameter (min 0.6mm)))
+(rule "JLC : cuivre au bord" (constraint edge_clearance (min 0.3mm)))
+(rule "JLC : trou a trou" (constraint hole_to_hole (min 0.5mm)))
+(rule "JLC : trou au cuivre" (constraint hole_clearance (min 0.28mm)))
+(rule "JLC : texte serigraphie" (layer "?.Silkscreen") (constraint text_height (min 1.0mm)) (constraint text_thickness (min 0.15mm)))
+# min_resolved_spokes prend un entier nu : avec « (min 1) », KiCad 9 rejetait tout le fichier, EN SILENCE (aucune de ces
+# regles n'etait appliquee, tout le 04/11/2026). fabrication.sh le verifie : une regle temoin doit lever des erreurs.
+(rule "Rayons thermiques : un au moins" (constraint min_resolved_spokes 1))
+(rule "Traversants : rayons du dessus facultatifs (plans interieurs)" (layer F.Cu) (condition "A.Pad_Type == 'Through-hole'") (constraint min_resolved_spokes 0))

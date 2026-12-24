@@ -1,0 +1,98 @@
+# =============================================================================
+#  Misting (cooling) - spray valve
+# =============================================================================
+
+input_boolean:
+  spray_actif:
+    name: Spray rafraichisseur actif
+    icon: mdi:sprinkler-variant
+
+input_number:
+  spray_intervalle:
+    name: Spray - Intervalle
+    min: 1
+    max: 30
+    step: 1
+    unit_of_measurement: min
+    icon: mdi:timer-outline
+    mode: slider
+  spray_duree:
+    name: Spray - Duree
+    min: 3
+    max: 60
+    step: 1
+    unit_of_measurement: s
+    icon: mdi:timer-play-outline
+    mode: slider
+
+automation:
+  - alias: Spray rafraichisseur - cycle manuel
+    description: 'Cycle spray actif tant que input_boolean.spray_actif est ON. Intervalle
+      et duree reglables via sliders dashboard. Mode restart : prend en compte les changements
+      de parametres en direct.'
+    mode: restart
+    max_exceeded: silent
+    trigger:
+    - platform: state
+      entity_id: input_boolean.spray_actif
+      to: 'on'
+    condition:
+    - condition: state
+      entity_id: input_boolean.spray_actif
+      state: 'on'
+    action:
+    - repeat:
+        while:
+        - condition: state
+          entity_id: input_boolean.spray_actif
+          state: 'on'
+        sequence:
+        - service: homeassistant.turn_on
+          target:
+            entity_id: switch.valve_misting
+        - delay:
+            seconds: '{{ states(''input_number.spray_duree'') | int }}'
+        - service: homeassistant.turn_off
+          target:
+            entity_id: switch.valve_misting
+        - delay:
+            minutes: '{{ states(''input_number.spray_intervalle'') | int }}'
+    - service: homeassistant.turn_off
+      target:
+        entity_id: switch.valve_misting
+    id: misting_valve_off
+
+  - id: '1785542400000'
+    alias: Spray rafraichisseur - securite coupure
+    description: 'Filet de securite : coupe le spray si le switch reste ON plus longtemps
+      qu''un cycle normal (60 s max + 30 s de marge). Couvre le redemarrage de HA en
+      plein cycle, qui tue la boucle de "Spray rafraichisseur - cycle manuel" avant
+      son turn_off final.
+
+      '
+    triggers:
+    - trigger: state
+      entity_id: switch.valve_misting
+      to: 'on'
+      for:
+        hours: 0
+        minutes: 1
+        seconds: 30
+    conditions: []
+    actions:
+    - action: switch.turn_off
+      target:
+        entity_id: switch.valve_misting
+    - action: notify.mobile_app_telephone
+      data:
+        title: Spray coupe par securite
+        message: 'Le spray est reste actif plus de 90 s (max attendu : 60 s). Coupure
+          forcee.
+
+          '
+    - action: logbook.log
+      data:
+        name: Spray
+        message: 'Coupé par sécurité — resté actif plus de 90 s (max attendu 60 s)'
+        entity_id: input_text.journal_hydroponie
+    mode: single

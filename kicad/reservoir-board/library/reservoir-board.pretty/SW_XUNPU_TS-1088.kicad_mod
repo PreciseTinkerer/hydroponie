@@ -1,0 +1,194 @@
+(footprint "SW_XUNPU_TS-1088"
+	(version 20241229)
+	(generator "pcbnew")
+	(generator_version "9.0")
+	(layer "F.Cu")
+	(descr "XUNPU TS-1088-AR02016 (LCSC C720477, JLC Basic): SMD tactile switch 3.9 x 3.0 x 2.0, round button 1.8, 2 legs. Land pattern from the datasheet: 5.50 overall, 3.40 between pads, pads 1.05 x 2.00 (11/11/2026)")
+	(tags "tact switch XUNPU TS-1088")
+	(property "Reference" ""
+		(at 0 -2.6 0)
+		(layer "F.SilkS")
+		(uuid "7bc6bf8d-92cb-48fd-a168-9dd19e5c24e2")
+		(effects
+			(font
+				(size 1.27 1.27)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Value" "SW_XUNPU_TS-1088"
+		(at 0 2.6 0)
+		(layer "F.Fab")
+		(uuid "7e24cf41-a780-4c5e-97e1-9ca30d7d51ed")
+		(effects
+			(font
+				(size 1.27 1.27)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Datasheet" ""
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "d41094a7-9f7d-4067-9238-ee806575e114")
+		(effects
+			(font
+				(size 1.27 1.27)
+				(thickness 0.15)
+			)
+		)
+	)
+	(property "Description" ""
+		(at 0 0 0)
+		(layer "F.Fab")
+		(hide yes)
+		(uuid "b4fa4d35-a4d6-4f37-a499-5442608d8fd5")
+		(effects
+			(font
+				(size 1.27 1.27)
+				(thickness 0.15)
+			)
+		)
+	)
+	(attr smd)
+	(fp_line
+		(start -1.55 -1.62)
+		(end 1.55 -1.62)
+		(stroke
+			(width 0.12)
+			(type default)
+		)
+		(layer "F.SilkS")
+		(uuid "f57164bb-dac6-41d6-a235-7c9cb0275fba")
+	)
+	(fp_line
+		(start -1.55 1.62)
+		(end 1.55 1.62)
+		(stroke
+			(width 0.12)
+			(type default)
+		)
+		(layer "F.SilkS")
+		(uuid "6d7e3574-b27a-485f-bbd2-f04384da1764")
+	)
+	(fp_line
+		(start -3 -1.75)
+		(end 3 -1.75)
+		(stroke
+			(width 0.05)
+			(type default)
+		)
+		(layer "F.CrtYd")
+		(uuid "616f481d-99b9-46e7-8064-cd194328c749")
+	)
+	(fp_line
+		(start -3 1.75)
+		(end -3 -1.75)
+		(stroke
+			(width 0.05)
+			(type default)
+		)
+		(layer "F.CrtYd")
+		(uuid "a8db5b6a-0823-485f-aa44-92a77c29a8e3")
+	)
+	(fp_line
+		(start 3 -1.75)
+		(end 3 1.75)
+		(stroke
+			(width 0.05)
+			(type default)
+		)
+		(layer "F.CrtYd")
+		(uuid "0b7b6d70-3828-4e3a-a5e5-564f7d3138a4")
+	)
+	(fp_line
+		(start 3 1.75)
+		(end -3 1.75)
+		(stroke
+			(width 0.05)
+			(type default)
+		)
+		(layer "F.CrtYd")
+		(uuid "c028b881-ed37-4615-bb0d-7a302a314639")
+	)
+	(fp_line
+		(start -1.95 -1.5)
+		(end 1.95 -1.5)
+		(stroke
+			(width 0.1)
+			(type default)
+		)
+		(layer "F.Fab")
+		(uuid "ac612f61-1fcc-4cc6-9cbc-9d65bcabf980")
+	)
+	(fp_line
+		(start -1.95 1.5)
+		(end -1.95 -1.5)
+		(stroke
+			(width 0.1)
+			(type default)
+		)
+		(layer "F.Fab")
+		(uuid "a234fa00-5c84-4cd6-8811-8f68c06a5374")
+	)
+	(fp_line
+		(start 1.95 -1.5)
+		(end 1.95 1.5)
+		(stroke
+			(width 0.1)
+			(type default)
+		)
+		(layer "F.Fab")
+		(uuid "5d7c8917-1b2f-433f-847b-4cf0ee9c513d")
+	)
+	(fp_line
+		(start 1.95 1.5)
+		(end -1.95 1.5)
+		(stroke
+			(width 0.1)
+			(type default)
+		)
+		(layer "F.Fab")
+		(uuid "1bc244c4-e560-4626-afa5-1bf3f44cf1c0")
+	)
+	(fp_circle
+		(center 0 0)
+		(end 0.9 0)
+		(stroke
+			(width 0.1)
+			(type default)
+		)
+		(fill no)
+		(layer "F.Fab")
+		(uuid "93e6b3f2-7dc8-4931-b67e-88935f7fa281")
+	)
+	(pad "1" smd roundrect
+		(at -2.225 0)
+		(size 1.05 2)
+		(layers "F.Cu" "F.Mask" "F.Paste")
+		(roundrect_rratio 0.12)
+		(thermal_bridge_angle 45)
+		(uuid "7f68bf15-dd48-4515-9536-30ebbb0dc16d")
+	)
+	(pad "2" smd roundrect
+		(at 2.225 0)
+		(size 1.05 2)
+		(layers "F.Cu" "F.Mask" "F.Paste")
+		(roundrect_rratio 0.12)
+		(thermal_bridge_angle 45)
+		(uuid "eb4d1be1-456a-4a79-865e-390d332b671e")
+	)
+	(embedded_fonts no)
+	(model "${KIPRJMOD}/3d/SW_XUNPU_TS-1088.step"
+		(offset
+			(xyz 0 0 0)
+		)
+		(scale
+			(xyz 1 1 1)
+		)
+		(rotate
+			(xyz 0 0 0)
+		)
+	)
+)

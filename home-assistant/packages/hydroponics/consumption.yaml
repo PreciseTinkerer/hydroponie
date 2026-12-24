@@ -1,0 +1,104 @@
+# =============================================================================
+#  Water and energy consumption of the hydroponics
+# =============================================================================
+
+template:
+  - sensor:
+      # Bucket 2 is decommissioned: its entities no longer exist. Tower 3 is indeed
+      # in service (Shelly meter) and counts in the sum.
+      # tunnel_1_* = Sump 1 (historical entity_id kept, only the displayed
+      # label is corrected).
+      #
+      # Reservoir C (bucket_1_*) is deliberately left out of this sum:
+      # its Shelly is powered with 24 V DC and its energy metering chip
+      # only works on AC. Its power entities are disabled
+      # in the registry. Including them added a permanent zero that suggested
+      # zero consumption rather than an impossible measurement.
+      - name: "Hydro puissance totale"
+        unit_of_measurement: "W"
+        # device_class + state_class: enables long-term statistics
+        # (kept forever) and makes the sensor usable in the
+        # Energy dashboard.
+        device_class: power
+        state_class: measurement
+        state: >
+          {{ (states('sensor.tour_1_pompe_eau_puissance') | float(0)
+           + states('sensor.tour_1_pompe_air_puissance') | float(0)
+           + states('sensor.tour_2_pompe_eau_puissance') | float(0)
+           + states('sensor.tour_2_pompe_air_puissance') | float(0)
+           + states('sensor.tour_3_pompe_eau_puissance') | float(0)
+           + states('sensor.tour_3_pompe_air_puissance') | float(0)
+           + states('sensor.tunnel_1_pompe_eau_puissance') | float(0)
+           + states('sensor.tunnel_1_pompe_air_puissance') | float(0)
+           ) | round(1) }}
+
+# =============================================================================
+#  Water consumption of the reservoirs
+# =============================================================================
+# Source: sensor.valve_reservoir_{a,c}_daily_irrigation_volume, exposed by
+# the two Sonoff SWV-BSP valves via Zigbee2MQTT.
+#
+# WARNING, the name lies: this is NOT a daily total. The sensor climbs
+# from 0 to the target volume during filling, in steps of ~1 L every
+# 5 s, then KEEPS that value until the next filling, where it restarts from
+# zero. The reservoir A one showed 70 from 31/08 to 07/09 without a single drop
+# flowing. Reading it directly as a consumption would therefore be wrong.
+#
+# It is, however, exactly the profile of a resetting source, which
+# utility_meter can handle: a drop is read as a reset, and the
+# meter adds up the increments. Two fillings of 70 L do give 140 L.
+#
+# The valve's unavailable periods (Zigbee battery, range) are ignored:
+# utility_meter only accumulates numeric states.
+utility_meter:
+  eau_reservoir_a_semaine:
+    name: "Eau reservoir A semaine"
+    source: sensor.valve_reservoir_a_daily_irrigation_volume
+    cycle: weekly
+  eau_reservoir_a_mois:
+    name: "Eau reservoir A mois"
+    source: sensor.valve_reservoir_a_daily_irrigation_volume
+    cycle: monthly
+  eau_reservoir_c_semaine:
+    name: "Eau reservoir C semaine"
+    source: sensor.valve_reservoir_c_daily_irrigation_volume
+    cycle: weekly
+  eau_reservoir_c_mois:
+    name: "Eau reservoir C mois"
+    source: sensor.valve_reservoir_c_daily_irrigation_volume
+    cycle: monthly
+  energie_hydroponie_semaine:
+    name: "Energie hydroponie semaine"
+    source: sensor.energie_hydroponie
+    cycle: weekly
+  energie_hydroponie_mois:
+    name: "Energie hydroponie mois"
+    source: sensor.energie_hydroponie
+    cycle: monthly
+
+# =============================================================================
+#  Energy consumed - Riemann sum over the power
+# =============================================================================
+# hydro_puissance_totale is a POWER in W: it tells what is drawn at
+# the moment, never what has been consumed. Integrating it over time gives
+# kWh, the only quantity that can be summed.
+#
+# method: left - the pumps are switched loads: the power jumps from one
+#   level to the next and holds its value until the next switch. The trapezoidal
+#   method would smooth these steps and underestimate each start.
+# max_sub_interval - without it, the integral moves ONLY on a change of the
+#   source. A pump running ten hours at constant power would produce
+#   no sample, hence no energy. Forces a computation every 5 min.
+#
+# WARNING, scope: hydro_puissance_totale deliberately excludes the
+# reservoir C Shelly, powered with 24 V DC and unable to measure. This
+# energy is therefore that of the MEASURABLE part of the installation, not its total.
+sensor:
+  - platform: integration
+    name: "Energie hydroponie"
+    unique_id: energie_hydroponie
+    source: sensor.hydro_puissance_totale
+    unit_prefix: k
+    unit_time: h
+    method: left
+    max_sub_interval: "00:05:00"

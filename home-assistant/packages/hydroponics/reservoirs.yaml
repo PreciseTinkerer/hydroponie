@@ -1,0 +1,319 @@
+# =============================================================================
+#  Reservoirs A and C: volumes, automatic top-ups, anti-drain
+#  lock, graph period of the Reservoir A and C tabs
+# =============================================================================
+
+input_boolean:
+  # Locks of the automatic top-ups. ON = no more top-up on low level.
+  # Set by the top-up automation on the 3rd top-up within 12 h (tray
+  # knocked over, leak: the tank empties as fast as it is filled). Released
+  # BY HAND only, after checking. No "initial", so the state
+  # survives a restart: a lock that is set stays set.
+  appoint_reservoir_a_bloque:
+    name: Appoint reservoir A bloque
+    icon: mdi:water-off
+  appoint_reservoir_c_bloque:
+    name: Appoint reservoir C bloque
+    icon: mdi:water-off
+
+input_select:
+  # Time window of the graphs in the Reservoir A and C tabs (volume, pH, EC,
+  # temperature), shared by both tabs, selector in the
+  # Maintenance tab. A card cannot template
+  # its duration: each choice shows its own set of cards, via the
+  # dashboard "visibility" conditions.
+  periode_graphes_reservoirs:
+    name: Periode des graphes
+    options:
+      - 24 h
+      - 3 jours
+      - 7 jours
+    icon: mdi:calendar-range
+
+input_number:
+  appoint_eau_reservoir_a:
+    name: Appoint eau Res. A
+    min: 0
+    max: 120
+    step: 0.5
+    unit_of_measurement: L
+    icon: mdi:water-plus
+  appoint_eau_reservoir_c:
+    name: Appoint eau Res. C
+    min: 0
+    max: 220
+    step: 0.5
+    unit_of_measurement: L
+    icon: mdi:water-plus
+
+template:
+  # --- Water volume of the reservoirs ---------------------------------------
+  # The board-temperature-niveau board only publishes a height in cm. The two
+  # Landi tanks are straight cylinders: the volume is proportional to the
+  # height, and the coefficient is the tank cross-section, in litres per cm.
+  #
+  # Coefficients MEASURED on top-ups of known volume, read from the
+  # long-term statistics on 10/09/2026:
+  #   A : 28.10 -> 67.80 cm for 70 L  = 39.70 cm  => 1.763 L/cm
+  #   C : 35.04 -> 82.26 cm for 125 L = 47.22 cm  => 2.648 L/cm
+  # Endpoints taken on the stable hourly means around the filling,
+  # not on the daily min/max: while mixing, the A02YYUW returns
+  # spurious echoes far below the real level (read at 29 cm on C
+  # while the tank was at 74).
+  #
+  # Independent cross-check: with these coefficients a full tank gives 119.5 L
+  # for A (67.8 cm observed) and 219.5 L for C (82.9 cm), i.e. exactly the
+  # nominal capacities of 120 and 220 L. Nothing forced this in the calculation.
+  #
+  # Redo if a tank is replaced: the coefficient depends on the DIAMETER.
+  # Moving the sensor does not change it - that changes a_fond / c_fond, in the
+  # ESPHome firmware.
+  - sensor:
+      - name: "Volume reservoir A"
+        unique_id: volume_reservoir_a
+        unit_of_measurement: "L"
+        device_class: volume_storage
+        state_class: measurement
+        icon: mdi:cup-water
+        # Without this guard, a missing height would give 0 L - i.e. an empty
+        # tank shown with confidence where the measurement has simply vanished.
+        availability: >
+          {{ states('sensor.board_temperature_niveau_hauteur_d_eau_reservoir_a')
+             not in ['unknown', 'unavailable', 'none'] }}
+        state: >
+          {{ (states('sensor.board_temperature_niveau_hauteur_d_eau_reservoir_a')
+              | float(0) * 1.763) | round(0) | int }}
+
+      - name: "Volume reservoir C"
+        unique_id: volume_reservoir_c
+        unit_of_measurement: "L"
+        device_class: volume_storage
+        state_class: measurement
+        icon: mdi:cup-water
+        availability: >
+          {{ states('sensor.board_temperature_niveau_hauteur_d_eau_reservoir_c')
+             not in ['unknown', 'unavailable', 'none'] }}
+        state: >
+          {{ (states('sensor.board_temperature_niveau_hauteur_d_eau_reservoir_c')
+              | float(0) * 2.648) | round(0) | int }}
+
+sensor:
+  # Number of openings of each top-up valve over the last 12 hours.
+  # Counts the valve and not the low-level switch: the float bounces
+  # (dozens of on/off in a few seconds at each crossing), the valve
+  # does not. Normally, one top-up every few days. Storm of
+  # 23-24/10/2026, trays knocked over: 9 top-ups of 70 L in 18 h on A.
+  # Read by the top-up automations, which block from 2 on.
+  # WARNING: history_stats has no reload service, any addition or
+  # change here requires a full restart.
+  - platform: history_stats
+    name: "Appoints reservoir A 12h"
+    unique_id: appoints_reservoir_a_12h
+    entity_id: binary_sensor.valve_reservoir_a_valve_work_state
+    state: "on"
+    type: count
+    start: "{{ now() - timedelta(hours=12) }}"
+    end: "{{ now() }}"
+  - platform: history_stats
+    name: "Appoints reservoir C 12h"
+    unique_id: appoints_reservoir_c_12h
+    entity_id: binary_sensor.valve_reservoir_c_valve_work_state
+    state: "on"
+    type: count
+    start: "{{ now() - timedelta(hours=12) }}"
+    end: "{{ now() }}"
+
+# =============================================================================
+#  Filling - Sonoff SWV-BSP valves via MQTT
+# =============================================================================
+script:
+  remplir_reservoir_a:
+    alias: "Remplir Reservoir A"
+    sequence:
+      - service: mqtt.publish
+        data:
+          topic: "zigbee2mqtt/valve_reservoir_a/set"
+          payload: >
+            {"cyclic_quantitative_irrigation": {"current_count": 0, "total_number": 1, "irrigation_capacity": {{ states('input_number.appoint_eau_reservoir_a') | round(0) | int }}, "irrigation_interval": 0}}
+
+  remplir_reservoir_c:
+    alias: "Remplir Reservoir C"
+    sequence:
+      - service: mqtt.publish
+        data:
+          topic: "zigbee2mqtt/valve_reservoir_c/set"
+          payload: >
+            {"cyclic_quantitative_irrigation": {"current_count": 0, "total_number": 1, "irrigation_capacity": {{ states('input_number.appoint_eau_reservoir_c') | round(0) | int }}, "irrigation_interval": 0}}
+
+automation:
+  - id: '1783786469322'
+    alias: Appoint Réservoir C sur niveau bas
+    description: 'Declenche un appoint de 125 L via la vanne Sonoff (irrigation cyclique
+      quantitative) quand le niveau bas est actif depuis 5 min.
+
+      SECURITE : si la vanne a deja ouvert 2 fois sur les 12 dernieres heures, le 3e
+      appoint est refuse, input_boolean.appoint_reservoir_c_bloque est pose, la vanne
+      est fermee par precaution et une notification part. Une cuve qui se vide aussi
+      vite qu''on la remplit (bac renverse, fuite, drain arrache) ne doit pas etre
+      remplie en boucle : tempete du 23-24/10/2026, 9 appoints de 70 L en 18 h sur le A.
+
+      Rearmement : relacher le verrou a la main (onglet Maintenance). Si le niveau est
+      encore bas a ce moment-la, UN appoint part aussitot sans controle du compteur ;
+      le suivant y est de nouveau soumis.
+
+      '
+    triggers:
+    - entity_id:
+      - binary_sensor.hydroponie_reservoir_reservoir_c_niveau_bas
+      to:
+      - 'on'
+      for:
+        hours: 0
+        minutes: 5
+        seconds: 0
+      trigger: state
+      id: niveau_bas
+    - entity_id: input_boolean.appoint_reservoir_c_bloque
+      from: 'on'
+      to: 'off'
+      trigger: state
+      id: rearmement
+    conditions:
+    - condition: state
+      entity_id: binary_sensor.hydroponie_reservoir_reservoir_c_niveau_bas
+      state:
+      - 'on'
+    - condition: state
+      entity_id: input_boolean.appoint_reservoir_c_bloque
+      state: 'off'
+    actions:
+    - if:
+      - condition: trigger
+        id: niveau_bas
+      - condition: numeric_state
+        entity_id: sensor.appoints_reservoir_c_12h
+        above: 1
+      then:
+      - action: input_boolean.turn_on
+        target:
+          entity_id: input_boolean.appoint_reservoir_c_bloque
+      - action: switch.turn_off
+        target:
+          entity_id: switch.valve_reservoir_c
+      - action: notify.mobile_app_telephone
+        data:
+          title: Réservoir C — appoint bloqué
+          message: >-
+            Encore en niveau bas, alors que la vanne a déjà ouvert
+            {{ states('sensor.appoints_reservoir_c_12h') }} fois en 12 h (125 L par appoint).
+            La cuve se vide : bac renversé, fuite ou drain ? Remplissage coupé.
+            Vérifier, puis réarmer dans l'onglet Maintenance.
+      - action: logbook.log
+        data:
+          name: Réservoir C
+          message: >-
+            Appoint BLOQUÉ — encore en niveau bas après
+            {{ states('sensor.appoints_reservoir_c_12h') }} appoints en 12 h.
+            Réarmement manuel requis
+          entity_id: input_text.journal_hydroponie
+      - stop: Appoint bloque, trop d'appoints sur 12 h
+    - target:
+        entity_id: input_number.appoint_eau_reservoir_c
+      data:
+        value: 125
+      action: input_number.set_value
+    - action: script.remplir_reservoir_c
+    - action: logbook.log
+      data:
+        name: Réservoir C
+        message: >-
+          Appoint lancé — 125 L demandés
+          ({{ 'réarmement manuel' if trigger.id == 'rearmement' else 'niveau bas depuis 5 min' }})
+        entity_id: input_text.journal_hydroponie
+    mode: single
+
+  - id: '1785075881925'
+    alias: Appoint Réservoir A sur niveau bas
+    description: 'Declenche un appoint de 70 L via la vanne Sonoff (irrigation cyclique
+      quantitative) quand le niveau bas est actif depuis 5 min.
+
+      SECURITE : si la vanne a deja ouvert 2 fois sur les 12 dernieres heures, le 3e
+      appoint est refuse, input_boolean.appoint_reservoir_a_bloque est pose, la vanne
+      est fermee par precaution et une notification part. Une cuve qui se vide aussi
+      vite qu''on la remplit (bac renverse, fuite, drain arrache) ne doit pas etre
+      remplie en boucle : tempete du 23-24/10/2026, 9 appoints de 70 L en 18 h sur le A.
+
+      Rearmement : relacher le verrou a la main (onglet Maintenance). Si le niveau est
+      encore bas a ce moment-la, UN appoint part aussitot sans controle du compteur ;
+      le suivant y est de nouveau soumis.
+
+      '
+    triggers:
+    - entity_id:
+      - binary_sensor.hydroponie_reservoir_reservoir_a_niveau_bas
+      to:
+      - 'on'
+      for:
+        hours: 0
+        minutes: 5
+        seconds: 0
+      trigger: state
+      id: niveau_bas
+    - entity_id: input_boolean.appoint_reservoir_a_bloque
+      from: 'on'
+      to: 'off'
+      trigger: state
+      id: rearmement
+    conditions:
+    - condition: state
+      entity_id: binary_sensor.hydroponie_reservoir_reservoir_a_niveau_bas
+      state:
+      - 'on'
+    - condition: state
+      entity_id: input_boolean.appoint_reservoir_a_bloque
+      state: 'off'
+    actions:
+    - if:
+      - condition: trigger
+        id: niveau_bas
+      - condition: numeric_state
+        entity_id: sensor.appoints_reservoir_a_12h
+        above: 1
+      then:
+      - action: input_boolean.turn_on
+        target:
+          entity_id: input_boolean.appoint_reservoir_a_bloque
+      - action: switch.turn_off
+        target:
+          entity_id: switch.valve_reservoir_a
+      - action: notify.mobile_app_telephone
+        data:
+          title: Réservoir A — appoint bloqué
+          message: >-
+            Encore en niveau bas, alors que la vanne a déjà ouvert
+            {{ states('sensor.appoints_reservoir_a_12h') }} fois en 12 h (70 L par appoint).
+            La cuve se vide : bac renversé, fuite ou drain ? Remplissage coupé.
+            Vérifier, puis réarmer dans l'onglet Maintenance.
+      - action: logbook.log
+        data:
+          name: Réservoir A
+          message: >-
+            Appoint BLOQUÉ — encore en niveau bas après
+            {{ states('sensor.appoints_reservoir_a_12h') }} appoints en 12 h.
+            Réarmement manuel requis
+          entity_id: input_text.journal_hydroponie
+      - stop: Appoint bloque, trop d'appoints sur 12 h
+    - target:
+        entity_id: input_number.appoint_eau_reservoir_a
+      data:
+        value: 70
+      action: input_number.set_value
+    - action: script.remplir_reservoir_a
+    - action: logbook.log
+      data:
+        name: Réservoir A
+        message: >-
+          Appoint lancé — 70 L demandés
+          ({{ 'réarmement manuel' if trigger.id == 'rearmement' else 'niveau bas depuis 5 min' }})
+        entity_id: input_text.journal_hydroponie
+    mode: single

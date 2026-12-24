@@ -1,0 +1,521 @@
+# Board: Seeed Studio XIAO ESP32C6 (Seeed Studio)
+# Definition: definitions/boards/seeed_xiao_esp32c6/manifest.yaml
+#
+# Atlas Scientific pH / EC / RTD probes on an i4 InterLink carrier board.
+# The i4 ONLY speaks I2C: the three EZO circuits must have been switched
+# from UART to I2C BEFORE being plugged in.
+#
+# Default I2C addresses, obtained by the manual PRB -> TX switch:
+#   pH  99  (0x63)   EC  100 (0x64)   RTD 102 (0x66)
+#
+# The three circuits go into the 3 ISOLATED slots of the i4. The 4th
+# slot, not isolated, stays free: two non-isolated probes dipped in
+# the same water disturb each other, which is exactly what the i4 is
+# bought to avoid.
+# Planned (09/11/2026): EZO-DO (97, 0x61) for dissolved oxygen on isolated
+# slot 3, RTD moved to slot 4 (sealed PT-1000). Not in this firmware yet.
+
+esphome:
+  name: sondes-atlas
+  friendly_name: sondes-atlas
+
+  on_boot:
+    # priority -100: everything is started, I2C responds.
+    priority: -100
+    then:
+      # The EZO circuits take about 1 s to boot after power
+      # is applied. Give them plenty of margin before the first command.
+      - delay: 15s
+
+      # The EC circuit can output up to four quantities on a single line
+      # ("1413,705,0.71,1.005"). ESPHome only reads one float from it: so we turn
+      # off TDS, salinity and specific gravity to keep only conductivity.
+      # Redone at every boot: these settings persist in the
+      # circuit, but a replacement circuit would arrive with factory settings.
+      - lambda: |-
+          id(ezo_ec).send_custom("O,TDS,0");
+          id(ezo_ec).send_custom("O,S,0");
+          id(ezo_ec).send_custom("O,SG,0");
+          id(ezo_ec).send_custom("O,EC,1");
+
+      # Calibration state of the three circuits, reported at boot: without this
+      # the three text sensors stay empty until the first query.
+      - delay: 5s
+      - lambda: |-
+          id(ezo_ph).get_calibration();
+          id(ezo_ec).get_calibration();
+          id(ezo_rtd).get_calibration();
+
+      # Temperature compensation read back at boot. It will show 25.0,
+      # the default value: the circuits forget it at every power loss. The
+      # first RTD publication, about thirty seconds later,
+      # corrects it and the sensor follows.
+      - delay: 3s
+      - lambda: |-
+          id(ezo_ph).get_t();
+          id(ezo_ec).get_t();
+
+esp32:
+  variant: esp32c6
+  flash_size: 4MB
+  framework:
+    type: esp-idf
+
+logger:
+  level: INFO
+  hardware_uart: USB_SERIAL_JTAG
+
+api:
+  # Key specific to this board, randomly generated on 13/09/2026 (32 bytes base64).
+  # Kept in secrets.yaml (api_encryption_key), never in the repository.
+  encryption:
+    key: !secret api_encryption_key
+ota:
+  - platform: esphome
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: sondes-atlas Fallback Hotspot
+    # Same pattern as the doser board: reuse the WiFi secret rather than
+    # invent one more password that nobody would remember.
+    password: !secret wifi_password
+
+captive_portal:
+
+# -------------------------------------------------------------
+substitutions:
+  # Cell constant of the EC probe. It is a
+  # "Conductivity Probe K 1.0", so 1.0. A wrong value here shifts the WHOLE
+  # measurement by a constant factor that no calibration can correct.
+  ec_k: "1.0"
+
+  # The values of the two EC calibration solutions are NO LONGER here: they
+  # are persistent numbers, adjustable from Home Assistant without reflashing.
+  # See number.sondes_atlas_etalon_ec_{bas,haut} below.
+
+# Antenna: same wiring as board-temperature-niveau.
+# GPIO3 = RF_SWITCH_EN of the FM8625H RF switch, must stay LOW.
+# GPIO14 = RF_ANT_SELECT: LOW = internal ceramic, HIGH = external u.FL.
+#
+# ALWAYS_OFF since 11/10/2026: back to the internal ceramic antenna.
+# The access point installed near the reservoirs on 07/10 gives -19 dBm, the u.FL antenna
+# (ALWAYS_ON from 13/09 to 11/10) is no longer needed, and the new enclosure
+# (models/measuring-box) has no room for it.
+#
+# ORDER: flash THIS version with the antenna still plugged in, check that the board
+# responds, and only then unplug the antenna.
+#
+# /!\ NEVER set ALWAYS_ON again without a u.FL antenna actually plugged in:
+# u.FL output selected with nothing plugged in = about -22 dB, the board becomes
+# unreachable so it cannot be reflashed over OTA, and USB is needed again.
+switch:
+  - platform: gpio
+    pin: GPIO3
+    id: rf_switch_enable
+    internal: true
+    restore_mode: ALWAYS_OFF
+
+  - platform: gpio
+    pin: GPIO14
+    id: antenna_select
+    internal: true
+    restore_mode: ALWAYS_OFF
+
+# Default I2C pins of the XIAO ESP32C6: D4 = GPIO22 (SDA), D5 = GPIO23 (SCL).
+# The EZO circuits do NOT support clock stretching: stay at 100 kHz.
+# The 4.7k pull-up resistors are already fitted on the i4 (checked on the
+# board on 13/09/2026): add nothing, the wiring comes down to four wires.
+i2c:
+  id: bus_i2c
+  sda: GPIO22
+  scl: GPIO23
+  frequency: 100kHz
+  scan: true
+
+# -------------------------------------------------------------
+sensor:
+
+  # ---------------- Network ----------------
+  - platform: wifi_signal
+    name: "Signal WiFi"
+    id: wifi_rssi
+    entity_category: diagnostic
+    update_interval: 60s
+    filters:
+      - median:
+          window_size: 5
+          send_every: 5
+
+  # ---------------- pH ----------------
+  # No device_class: Home Assistant has none for pH.
+  # state_class: measurement on the other hand is required, otherwise no
+  # long-term statistics and the history disappears at the recorder purge.
+  - platform: ezo
+    id: ezo_ph
+    address: 99
+    name: "pH"
+    icon: mdi:ph
+    unit_of_measurement: "pH"
+    accuracy_decimals: 2
+    state_class: measurement
+    update_interval: 15s
+    filters:
+      # SLIDING median: window_size 3 with send_every 1 publishes on every
+      # reading, i.e. every 15 s, smoothing over the last 45 seconds.
+      # send_every: 5 only published one value every 2 min 30, which makes
+      # a calibration impossible to follow: you press the button when the
+      # reading is stable, so you need to see it move.
+      - median:
+          window_size: 3
+          send_every: 1
+    on_calibration:
+      then:
+        - text_sensor.template.publish:
+            id: cal_ph_txt
+            state: !lambda "return x;"
+
+    # Compensation temperature read back FROM the circuit: this is the proof that
+    # the value pushed by the RTD really got there, not an assumption.
+    on_t:
+      then:
+        - text_sensor.template.publish:
+            id: comp_ph_txt
+            state: !lambda "return x;"
+
+  # ---------------- EC ----------------
+  # The EZO-EC circuit natively outputs microsiemens/cm, and that is the unit
+  # kept here since 16/09/2026. It is the unit of the calibration sachets (12880,
+  # 80000, 1413), of the nutrient data sheets, and it avoids showing
+  # 0.48 for tap water. No conversion anymore: Home Assistant
+  # shows exactly what the circuit outputs.
+  - platform: ezo
+    id: ezo_ec
+    address: 100
+    name: "EC"
+    icon: mdi:flash
+    unit_of_measurement: "\u00B5S/cm"
+    accuracy_decimals: 0
+    state_class: measurement
+    update_interval: 15s
+    filters:
+      # Sliding median, same reason as for pH: to see the reading
+      # settle during a calibration.
+      - median:
+          window_size: 3
+          send_every: 1
+    on_calibration:
+      then:
+        - text_sensor.template.publish:
+            id: cal_ec_txt
+            state: !lambda "return x;"
+
+    on_t:
+      then:
+        - text_sensor.template.publish:
+            id: comp_ec_txt
+            state: !lambda "return x;"
+
+  # ---------------- RTD probe temperature ----------------
+  # This is not a duplicate of the DS18B20s: this is the measurement that compensates
+  # pH and EC, and it is taken at the same place as the two probes.
+  - platform: ezo
+    id: ezo_rtd
+    address: 102
+    name: "Temperature sonde"
+    device_class: temperature
+    # The unit is written as a YAML escape: the file stays 100 % ASCII,
+    # as the project convention requires, and YAML produces the real degree
+    # symbol when parsing. Required: Home Assistant only accepts the
+    # degree symbol followed by C or F, or K, for device_class: temperature.
+    # A plain "C" gets the unit rejected and deprives the sensor of its
+    # long-term statistics, silently. The DS18B20s of board A do not have
+    # the problem: dallas_temp sets the unit itself.
+    unit_of_measurement: "\u00B0C"
+    accuracy_decimals: 2
+    state_class: measurement
+    update_interval: 30s
+
+    # ---- Temperature compensation of pH and EC ----
+    # Both measurements depend strongly on temperature: the same
+    # solution read at 15 C and at 25 C gives EC values nearly 20 % apart.
+    # The EZO circuits compensate on their own, but only if they are sent the
+    # temperature; without it, they assume 25 C all the time.
+    #
+    # /!\ The EC datasheet is explicit: "Temperature is not retained if power
+    # is cut". Every board reboot, every power loss, therefore brings both
+    # circuits back to 25 C. Pushing the value from a 5 min interval left
+    # up to 5 minutes of wrong readings after each boot.
+    # So it is pushed on EVERY RTD publication, i.e. every 30 s:
+    # the first reading after a boot already corrects both circuits, and
+    # no catch-up logic is needed.
+    on_value:
+      then:
+        - lambda: |-
+            if (!isnan(x) && x > 0.0f && x < 60.0f) {
+              id(ezo_ph).set_tempcomp_value(x);
+              id(ezo_ec).set_tempcomp_value(x);
+            }
+
+    on_calibration:
+      then:
+        - text_sensor.template.publish:
+            id: cal_rtd_txt
+            state: !lambda "return x;"
+
+# -------------------------------------------------------------
+# Read-back of the compensation actually stored in both circuits.
+# The value is PUSHED on every RTD publication (see its on_value);
+# here it is read back, so the dashboard shows what the circuits really
+# hold in memory and not what we think we sent them.
+interval:
+  - interval: 5min
+    then:
+      - lambda: |-
+          id(ezo_ph).get_t();
+          id(ezo_ec).get_t();
+
+# -------------------------------------------------------------
+# Reference temperature to calibrate the RTD probe against a reliable
+# thermometer (or against the reservoir DS18B20). Persistent: it survives a
+# reboot like the flow rates of the doser board.
+number:
+  - platform: template
+    name: "Reference RTD"
+    id: rtd_reference
+    entity_category: config
+    icon: mdi:thermometer-check
+    unit_of_measurement: "\u00B0C"
+    min_value: 0
+    max_value: 100
+    step: 0.1
+    initial_value: 25.0
+    restore_value: true
+    optimistic: true
+
+  # ---- Values of the two EC calibration solutions, in microsiemens/cm ----
+  # Persistent and adjustable from HA, like the flow rates of the doser board:
+  # changing sachets no longer needs a reflash. The "Cal EC bas" button reads
+  # this number when it is pressed, so there are never two truths.
+  #
+  # 12880 and 80000: the "Conductivity Calibration K 1.0" set delivered with
+  # the probes.
+  # /!\ These two points poorly bracket the working range - the reservoirs
+  # sit between 800 and 3500 uS/cm, i.e. below the low point. With a
+  # 1413 uS/cm sachet, put 1413 here and 12880 in the high point: the range would
+  # finally be bracketed. It is now a value to enter, no longer a reflash.
+  - platform: template
+    name: "Etalon EC bas"
+    id: etalon_ec_bas
+    entity_category: config
+    icon: mdi:flash-outline
+    unit_of_measurement: "\u00B5S/cm"
+    min_value: 0
+    max_value: 200000
+    step: 1
+    initial_value: 12880
+    restore_value: true
+    optimistic: true
+    mode: box
+
+  - platform: template
+    name: "Etalon EC haut"
+    id: etalon_ec_haut
+    entity_category: config
+    icon: mdi:flash
+    unit_of_measurement: "\u00B5S/cm"
+    min_value: 0
+    max_value: 200000
+    step: 1
+    initial_value: 80000
+    restore_value: true
+    optimistic: true
+    mode: box
+
+# -------------------------------------------------------------
+# Calibration state returned by each circuit.
+# Typical reply: ?CAL,0 not calibrated, ?CAL,1 one point, ?CAL,2 two points,
+# ?CAL,3 three points. Publish only: these sensors have no
+# lambda, they are fed by the on_calibration triggers above.
+text_sensor:
+  - platform: template
+    name: "Calibration pH"
+    id: cal_ph_txt
+    icon: mdi:check-decagram-outline
+    entity_category: diagnostic
+    update_interval: never
+
+  - platform: template
+    name: "Calibration EC"
+    id: cal_ec_txt
+    icon: mdi:check-decagram-outline
+    entity_category: diagnostic
+    update_interval: never
+
+  - platform: template
+    name: "Calibration RTD"
+    id: cal_rtd_txt
+    icon: mdi:check-decagram-outline
+    entity_category: diagnostic
+    update_interval: never
+
+  # Temperature each circuit actually uses for compensation.
+  # Must follow the RTD probe within 0.5 C. If one of them shows 25.0
+  # all the time, the compensation is not getting through: default value.
+  - platform: template
+    name: "Compensation pH"
+    id: comp_ph_txt
+    icon: mdi:thermometer-lines
+    entity_category: diagnostic
+    update_interval: never
+
+  - platform: template
+    name: "Compensation EC"
+    id: comp_ec_txt
+    icon: mdi:thermometer-lines
+    entity_category: diagnostic
+    update_interval: never
+
+# -------------------------------------------------------------
+# Calibration buttons.
+#
+# /!\ Mandatory order for pH: the MID point (7.00) clears the other two.
+# Always 7.00 first, then 4.00, then 10.00. Rinse the probe in clean water
+# between each solution and wait for the reading to settle (1 to 2 min)
+# BEFORE pressing: the circuit takes the instantaneous value at the moment of the press.
+#
+# Same logic for EC: Cal,dry first, with the probe perfectly dry.
+button:
+
+# Each calibration button reads back the circuit state 2 s after acting.
+# Without this, pressing a button gave no visible feedback: the state
+# card only changed on the next press of "Lire etat calibration", and you
+# could not tell whether the command went through.
+#
+# /!\ The EC DRY point stays invisible in this counter: Cal,? only returns
+# 0, 1 or 2, and the dry point is not one of them - it is a prerequisite,
+# not a point. The date of the last press, shown in the dashboard,
+# is what counts for that one.
+
+  # ------------------------- pH -------------------------
+  # Mandatory order: 7.00 first, it clears the other two.
+  - platform: template
+    name: "Cal pH 7"
+    icon: mdi:ph
+    entity_category: config
+    on_press:
+      - lambda: "id(ezo_ph).set_calibration_point_mid(7.00);"
+      - delay: 2s
+      - lambda: "id(ezo_ph).get_calibration();"
+
+  - platform: template
+    name: "Cal pH 4"
+    icon: mdi:ph
+    entity_category: config
+    on_press:
+      - lambda: "id(ezo_ph).set_calibration_point_low(4.00);"
+      - delay: 2s
+      - lambda: "id(ezo_ph).get_calibration();"
+
+  - platform: template
+    name: "Cal pH 10"
+    icon: mdi:ph
+    entity_category: config
+    on_press:
+      - lambda: "id(ezo_ph).set_calibration_point_high(10.00);"
+      - delay: 2s
+      - lambda: "id(ezo_ph).get_calibration();"
+
+  - platform: template
+    name: "Cal pH effacer"
+    icon: mdi:delete-outline
+    entity_category: config
+    on_press:
+      - lambda: "id(ezo_ph).clear_calibration();"
+      - delay: 2s
+      - lambda: "id(ezo_ph).get_calibration();"
+
+  # ------------------------- EC -------------------------
+  # "Dry calibration must always be done first" (EC datasheet V4.4).
+  - platform: template
+    name: "Cal EC constante K"
+    icon: mdi:tune-variant
+    entity_category: config
+    on_press:
+      - lambda: 'id(ezo_ec).send_custom("K,${ec_k}");'
+
+  - platform: template
+    name: "Cal EC sec"
+    icon: mdi:water-off
+    entity_category: config
+    on_press:
+      - lambda: 'id(ezo_ec).send_custom("Cal,dry");'
+      - delay: 2s
+      - lambda: "id(ezo_ec).get_calibration();"
+
+  - platform: template
+    name: "Cal EC bas"
+    icon: mdi:flash-outline
+    entity_category: config
+    on_press:
+      - lambda: "id(ezo_ec).set_calibration_point_low(id(etalon_ec_bas).state);"
+      - delay: 2s
+      - lambda: "id(ezo_ec).get_calibration();"
+
+  - platform: template
+    name: "Cal EC haut"
+    icon: mdi:flash
+    entity_category: config
+    on_press:
+      - lambda: "id(ezo_ec).set_calibration_point_high(id(etalon_ec_haut).state);"
+      - delay: 2s
+      - lambda: "id(ezo_ec).get_calibration();"
+
+  - platform: template
+    name: "Cal EC effacer"
+    icon: mdi:delete-outline
+    entity_category: config
+    on_press:
+      - lambda: "id(ezo_ec).clear_calibration();"
+      - delay: 2s
+      - lambda: "id(ezo_ec).get_calibration();"
+
+  # ------------------------- RTD -------------------------
+  - platform: template
+    name: "Cal RTD sur reference"
+    icon: mdi:thermometer-check
+    entity_category: config
+    on_press:
+      - lambda: "id(ezo_rtd).set_calibration_generic(id(rtd_reference).state);"
+      - delay: 2s
+      - lambda: "id(ezo_rtd).get_calibration();"
+
+  - platform: template
+    name: "Cal RTD effacer"
+    icon: mdi:delete-outline
+    entity_category: config
+    on_press:
+      - lambda: "id(ezo_rtd).clear_calibration();"
+      - delay: 2s
+      - lambda: "id(ezo_rtd).get_calibration();"
+
+  # ------------------------- State -------------------------
+  - platform: template
+    name: "Lire compensation"
+    icon: mdi:thermometer-lines
+    entity_category: diagnostic
+    on_press:
+      - lambda: |-
+          id(ezo_ph).get_t();
+          id(ezo_ec).get_t();
+
+  - platform: template
+    name: "Lire etat calibration"
+    icon: mdi:refresh
+    entity_category: diagnostic
+    on_press:
+      - lambda: |-
+          id(ezo_ph).get_calibration();
+          id(ezo_ec).get_calibration();
+          id(ezo_rtd).get_calibration();

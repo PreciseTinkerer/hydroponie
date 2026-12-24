@@ -1,0 +1,211 @@
+# =============================================================================
+#  Jug scales - DISPLAY module, on top of common/scale-common.yaml
+#  WeAct Studio 2.13" black/white e-paper, 250 x 122, SSD1680 chip.
+#  Mechanics: models/scale-display/ (variant E1).
+#
+#  Only the scales that have the display include this file, AFTER the shared one:
+#    packages:
+#      commun: !include common/scale-common.yaml
+#      ecran: !include common/scale-display.yaml
+#  and carry one more substitution: nom_ecran (e.g. "MICRO").
+#  All five scales include it (Bloom added on 18/10/2026).
+#
+#  WHAT IS DISPLAYED
+#    top          jug name; on the right, Wi-Fi and Home Assistant
+#    center       remaining volume in large type, "3,42 L"
+#    gauge        volume relative to the jug capacity (5 L)
+#    bottom       mass on the tray, or the reason why there is no volume
+#  No volume = never 0 L: "--" and the reason (not calibrated, jug
+#  removed, silent sensor). Same rule as the Volume sensor of the shared file.
+#
+#  REFRESH. An e-paper keeps its image without power, even with the board
+#  unplugged; it should only be redrawn when what is displayed changes.
+#  Every second, the text to display is recomputed and compared to the previous one:
+#  display redrawn only if it differs. Partial refresh (~0.3 s,
+#  no flicker), full refresh every 30 updates to clear ghosting.
+# =============================================================================
+
+substitutions:
+  # Default values, to override in the scale file if needed.
+  # Rotation: 90 or 270 depending on reading direction (upside-down text = the other
+  # value). Nothing to change in the mechanics. 270 validated on 18/10/2026 on the
+  # Micro scale: 90 showed the text upside down.
+  ecran_rotation: "270"
+  # Jug capacity, for the gauge, in litres.
+  contenance: "5.0"
+
+# -------------------------------------------------------------
+# Wiring, to the standard Seeed pinout of the XIAO ESP32-C6. Original ribbon cable
+# of the module (1.25 mm 8-pin connector), cut on the XIAO side:
+#
+#   module   wire     XIAO   GPIO     role
+#   VCC      red      5V     -        the module has its own 3.3 V regulator
+#   GND      black    GND    -        with the black wire of the Qwiic cable
+#   SCL      green    D8     GPIO19   SPI clock
+#   SDA      yellow   D10    GPIO18   SPI data (MOSI) - this is not I2C
+#   CS       blue     D7     GPIO17
+#   D/C      white    D9     GPIO20
+#   RES      orange   D3     GPIO21   hardware reset, required for this model
+#   BUSY     purple   D2     GPIO2    module output, read by the XIAO
+#
+# None of them is an ESP32-C6 strapping (boot) pin: those are
+# GPIO4, 5, 8, 9 and 15. D4/D5 stay on the NAU7802 I2C bus.
+# -------------------------------------------------------------
+spi:
+  id: bus_spi
+  clk_pin: GPIO19    # D8
+  mosi_pin: GPIO18   # D10
+
+# -------------------------------------------------------------
+# Fonts downloaded at compile time (the Pi has Internet access), limited
+# to the glyphs needed. Accents written as \u escapes: the project YAML files
+# stay ASCII.
+font:
+  - file: "gfonts://Roboto Condensed@700"
+    id: f_grand
+    size: 60
+    glyphs: "0123456789,-"
+  - file: "gfonts://Roboto Condensed@700"
+    id: f_moyen
+    size: 22
+    glyphs: " ,-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz\u00e9\u00e8\u00e0"
+  - file: "gfonts://Roboto Condensed@400"
+    id: f_petit
+    size: 16
+    glyphs: " ,-./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz\u00e9\u00e8\u00e0"
+  # Material Design Icons, pinned version: wifi, wifi-off, home-assistant.
+  - file: "https://raw.githubusercontent.com/Templarian/MaterialDesign-Webfont/v7.4.47/fonts/materialdesignicons-webfont.ttf"
+    id: f_icones
+    size: 20
+    glyphs: ["\U000F05A9", "\U000F05AA", "\U000F07D0"]
+
+# -------------------------------------------------------------
+# What is displayed, computed by the interval below. The drawing only
+# copies these texts: one logic, one single source of truth.
+globals:
+  - id: e_grand          # "3,42" or "--"
+    type: std::string
+    restore_value: false
+  - id: e_unite          # "L", or empty when there is no volume
+    type: std::string
+    restore_value: false
+  - id: e_bas            # "4 152 g" or the reason why there is no volume
+    type: std::string
+    restore_value: false
+  - id: e_jauge          # volume / capacity, from 0 to 1; negative = no gauge
+    type: float
+    restore_value: false
+    initial_value: '-1'
+  - id: e_signature      # everything displayed, to redraw only on change
+    type: std::string
+    restore_value: false
+  # Seconds before redrawing the same content a 2nd time. epaper_spi IGNORES
+  # a request that arrives during a refresh (partial ~0.1 s, full
+  # ~3 s): without this retry, the display could stay on the previous image.
+  # Redrawing identical content makes no visible difference.
+  - id: e_relance
+    type: int
+    restore_value: false
+    initial_value: '0'
+
+interval:
+  - interval: 1s
+    then:
+      - lambda: |-
+          const float cpg = id(comptes_par_gramme).state;
+          const float m = id(masse_ecran).state;
+          const float v = id(volume_ecran).state;
+          std::string grand = "--", unite = "", bas;
+          float jauge = -1.0f;
+          if (std::isnan(cpg) || fabsf(cpg) < 1.0f) {
+            bas = "Non \u00e9talonn\u00e9e";
+          } else if (std::isnan(m)) {
+            bas = millis() < 30000 ? "D\u00e9marrage" : "Capteur muet";
+          } else if (std::isnan(v)) {
+            bas = "Bidon retir\u00e9";
+          } else {
+            char b[16];
+            snprintf(b, sizeof(b), "%.2f", v);
+            for (char *p = b; *p; p++) if (*p == '.') *p = ',';
+            grand = b;
+            unite = "L";
+            jauge = v / ${contenance};
+            if (jauge > 1.0f) jauge = 1.0f;
+            const long g = lroundf(m);
+            if (g >= 1000) snprintf(b, sizeof(b), "%ld %03ld g", g / 1000, g % 1000);
+            else snprintf(b, sizeof(b), "%ld g", g);
+            bas = b;
+          }
+          const bool wifi = wifi::global_wifi_component->is_connected();
+          const bool ha = api::global_api_server->is_connected();
+          const std::string sig = grand + "|" + unite + "|" + bas + "|" + (wifi ? "W" : "-") + (ha ? "H" : "-");
+          if (sig != id(e_signature)) {
+            id(e_signature) = sig;
+            id(e_grand) = grand;
+            id(e_unite) = unite;
+            id(e_bas) = bas;
+            id(e_jauge) = jauge;
+            id(ecran).update();
+            id(e_relance) = 4;
+          } else if (id(e_relance) > 0 && --id(e_relance) == 0) {
+            id(ecran).update();
+          }
+
+# -------------------------------------------------------------
+# epaper_spi component, model waveshare-2.13in-v3 (SSD1680 chip, 122 x 250,
+# the one in the WeAct 2.13").
+#
+# 18/10/2026: replaces waveshare_epaper / 2.13in-ttgo-b74, which left
+# GHOSTS of the old text at each partial refresh ("2429gege" seen on
+# the Micro). Read in its source (ESPHome 2026.9.1): in partial mode it only writes
+# the new image (RAM 0x24), never the reference image (RAM 0x26) that
+# the chip compares against to know which pixels to clear. The pixels of the old text
+# were therefore not driven. This model enables "ping-pong" mode (0x37, byte
+# 0x40): after each partial refresh, the chip itself keeps the displayed image as
+# reference. It is also non-blocking, and only sends the changed area.
+display:
+  - platform: epaper_spi
+    id: ecran
+    model: waveshare-2.13in-v3
+    spi_id: bus_spi
+    cs_pin: GPIO17      # D7
+    dc_pin: GPIO20      # D9
+    reset_pin: GPIO21   # D3
+    busy_pin: GPIO2     # D2
+    rotation: ${ecran_rotation}
+    full_update_every: 30
+    update_interval: never
+    lambda: |-
+      const int W = it.get_width();     // 250 in landscape
+      // epaper_spi: COLOR_ON = white, COLOR_OFF = black - the opposite of waveshare_epaper
+      // (seen on 18/10/2026: black background, white text). Both colours are named once here.
+      const Color FOND = COLOR_ON, ENCRE = COLOR_OFF;
+      it.fill(FOND);
+
+      // Header bar: jug name, then Wi-Fi and Home Assistant on the right
+      it.print(0, 0, id(f_moyen), ENCRE, TextAlign::TOP_LEFT, "${nom_ecran}");
+      int x = W;
+      if (api::global_api_server->is_connected()) {
+        it.print(x, 1, id(f_icones), ENCRE, TextAlign::TOP_RIGHT, "\U000F07D0");
+        x -= 24;
+      }
+      it.print(x, 1, id(f_icones), ENCRE, TextAlign::TOP_RIGHT,
+               wifi::global_wifi_component->is_connected() ? "\U000F05A9" : "\U000F05AA");
+
+      // Volume: number right-aligned on a fixed axis, unit to its right,
+      // so the figure does not jump around from one update to the next
+      if (id(e_unite).empty()) {
+        it.print(W / 2, 84, id(f_grand), ENCRE, TextAlign::BASELINE_CENTER, id(e_grand).c_str());
+      } else {
+        it.print(W / 2 + 52, 84, id(f_grand), ENCRE, TextAlign::BASELINE_RIGHT, id(e_grand).c_str());
+        it.print(W / 2 + 58, 84, id(f_moyen), ENCRE, TextAlign::BASELINE_LEFT, id(e_unite).c_str());
+      }
+
+      // Gauge: fixed frame, fill proportional to the volume
+      if (id(e_jauge) >= 0.0f) {
+        it.rectangle(0, 92, W, 8, ENCRE);
+        it.filled_rectangle(0, 92, (int) (W * id(e_jauge)), 8, ENCRE);
+      }
+
+      // Bottom: mass, or why there is no volume
+      it.print(0, 122, id(f_petit), ENCRE, TextAlign::BOTTOM_LEFT, id(e_bas).c_str());

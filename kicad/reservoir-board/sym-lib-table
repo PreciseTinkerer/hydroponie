@@ -1,0 +1,4 @@
+(sym_lib_table
+  (version 7)
+  (lib (name "carte-reservoir")(type "KiCad")(uri "${KIPRJMOD}/library/reservoir-board.kicad_sym")(options "")(descr "Custom symbols of the reservoir board v2"))
+)

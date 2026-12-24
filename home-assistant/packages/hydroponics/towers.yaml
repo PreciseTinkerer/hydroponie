@@ -1,0 +1,21 @@
+# =============================================================================
+#  Towers 1, 2 and 3: wintering
+# =============================================================================
+
+input_boolean:
+  # Tower in wintering: Shelly unplugged, pumps stopped for the winter.
+  # ON = its cards are hidden in the Reservoir A tab and its entities
+  # leave "Materiel injoignable" (General tab): a wintered tower
+  # is not a fault. Toggled by the snowflake in the tower title.
+  # No "initial": the state survives a restart.
+  # Switch back to OFF on reassembly, otherwise a real tower outage
+  # no longer shows up anywhere.
+  hivernage_tour_1:
+    name: Hivernage tour 1
+    icon: mdi:snowflake
+  hivernage_tour_2:
+    name: Hivernage tour 2
+    icon: mdi:snowflake
+  hivernage_tour_3:
+    name: Hivernage tour 3
+    icon: mdi:snowflake

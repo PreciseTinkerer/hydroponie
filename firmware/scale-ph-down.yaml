@@ -1,0 +1,28 @@
+# =============================================================================
+#  pH Down jug scale
+#  Shared firmware: common/scale-common.yaml. This file only holds what
+#  differs from one scale to the next. See https://precisetinkerer.com/projets/balances/
+# =============================================================================
+
+substitutions:
+  nom: balance-ph-down
+  nom_affiche: Balance pH Down
+  # Name shown at the top of the e-paper display (variant E1, models/scale-display/).
+  nom_ecran: "pH DOWN"
+
+  # Product density, in g/L. This is only the STARTING value of the number
+  # "Densite": it is then corrected from Home Assistant, without reflashing.
+  # /!\ 1000 = that of water, TEMPORARY: the pH Down density is not
+  # in the TriPart data sheet. To measure: weigh 100 mL in a graduated cylinder.
+  densite: "1000"
+
+  # ALWAYS_OFF = internal ceramic antenna. ALWAYS_ON ONLY with a
+  # u.FL antenna plugged in: see the warning in the shared file.
+  antenne: ALWAYS_OFF
+
+  # API key specific to this scale, randomly generated on 05/10/2026.
+  cle_api: !secret balance_ph_down_api_key
+
+packages:
+  commun: !include common/scale-common.yaml
+  ecran: !include common/scale-display.yaml

@@ -1,0 +1,400 @@
+# SPDX-License-Identifier: MIT
+# =============================================================================
+#  Nutrient jug scales - file SHARED by the five scales
+#  Seeed Studio XIAO ESP32C6 + Adafruit NAU7802 (24-bit ADC) + TAL220
+#  10 kg load cell mounted in Z configuration. One complete board per jug.
+#
+#  This file is not a device: it lives in a sub-folder so that
+#  the Device Builder does not list it. Each scale has its own small file
+#  (esphome/balance-*.yaml) that only holds its substitutions:
+#    nom, nom_affiche, densite, antenne, cle_api
+#
+#  Wiring: docs/balance-cablage.drawio. Design: docs/balances.md.
+#
+#  CALIBRATION WITHOUT REFLASHING. The zero, the slope, the jug tare and the
+#  density are persistent numbers, set from Home Assistant by
+#  three buttons - same principle as the flow rates of the doser board and the
+#  EC calibration solutions of the sondes-atlas board. The scale file therefore
+#  holds no calibration value, and the five scales share
+#  exactly the same firmware.
+# =============================================================================
+
+esphome:
+  name: ${nom}
+  friendly_name: ${nom_affiche}
+
+  on_boot:
+    # priority -100: everything is started. The nau7802 component finishes its own
+    # initialisation 600 ms after setup, hence the delay.
+    priority: -100
+    then:
+      - delay: 2s
+      # INTERNAL calibration of the ADC offset (inputs shorted
+      # inside the chip), recommended by the manufacturer after each power-up.
+      # It touches neither the scale zero nor the slope:
+      # it removes the ADC's own offset, which drifts with temperature.
+      - nau7802.calibrate_internal_offset: brut
+
+esp32:
+  variant: esp32c6
+  flash_size: 4MB
+  framework:
+    type: esp-idf
+
+logger:
+  level: INFO
+  hardware_uart: USB_SERIAL_JTAG
+
+api:
+  # Key specific to each scale, defined in its own file.
+  encryption:
+    key: ${cle_api}
+
+ota:
+  - platform: esphome
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: ${nom} Fallback
+    password: !secret wifi_password
+
+captive_portal:
+
+# -------------------------------------------------------------
+# ADC watchdog.
+#
+# Seen on 05/10/2026 on the Bloom scale, under test on a desk: after
+# ten minutes of normal readings, the log only shows
+# "No measurements ready!" every 5 s. The I2C bus responds, but the NAU7802
+# no longer converts. This is the signature of a chip reset
+# (short drop of its 3V3, a contact moving while handling the
+# scale): its registers return to factory values, conversion stopped,
+# and nothing restarts it - the ESPHome component only configures it at boot.
+#
+# Hence a board reboot if no conversion arrives for 2 min.
+# Not when the component has failed (NAU7802 missing or miswired from
+# boot): it would then loop on useless reboots.
+globals:
+  - id: derniere_lecture
+    type: uint32_t
+    restore_value: false
+    initial_value: '0'
+
+interval:
+  - interval: 30s
+    then:
+      - lambda: |-
+          if (!id(brut).is_failed() && millis() - id(derniere_lecture) > 120000) {
+            ESP_LOGW("balance", "ADC fige depuis 2 min (NAU7802 remis a zero ?) : redemarrage");
+            App.safe_reboot();
+          }
+
+# -------------------------------------------------------------
+# Antenna: same wiring as boards A and D.
+# GPIO3 = RF_SWITCH_EN of the FM8625H RF switch, must stay LOW.
+# GPIO14 = RF_ANT_SELECT: LOW = internal ceramic, HIGH = external u.FL.
+# Set scale by scale with the "antenne" substitution.
+#
+# /!\ NEVER set ALWAYS_ON without a u.FL antenna actually plugged in:
+# u.FL output selected with nothing plugged in = about -22 dB, the board becomes
+# unreachable over OTA. Here recovery is still possible: the USB-C port
+# comes out on the side of the base, reflash by cable without taking anything apart.
+# -------------------------------------------------------------
+switch:
+  - platform: gpio
+    pin: GPIO3
+    id: rf_switch_enable
+    internal: true
+    restore_mode: ALWAYS_OFF
+
+  - platform: gpio
+    pin: GPIO14
+    id: antenna_select
+    internal: true
+    restore_mode: ${antenne}
+
+# STANDARD XIAO pinout: D4 = GPIO22 = SDA, D5 = GPIO23 = SCL.
+# WHITE wire of the Qwiic cable (SDA) on D4, YELLOW wire (SCL) on D5.
+#
+# History: the Bloom scale had been soldered the wrong way round (yellow on D4),
+# and the firmware swapped the two GPIOs to match. Rewired to the standard
+# on 07/10/2026 before publishing the model: wiring that matches the
+# Seeed pinout is the one everybody will follow.
+#
+# The Qwiic cable of the scales has no blue wire: black GND, red 3V3,
+# WHITE SDA, yellow SCL. Only the position in the connector counts.
+#
+# The 10k pull-ups are already on the Adafruit board: nothing to add.
+# NAU7802 at fixed address 0x2A.
+i2c:
+  id: bus_i2c
+  sda: GPIO22   # D4 - white wire
+  scl: GPIO23   # D5 - yellow wire
+  frequency: 100kHz
+  scan: true
+
+# -------------------------------------------------------------
+sensor:
+
+  # ---------------- Raw ADC reading ----------------
+  # In counts, no unit. This is what you watch settle before
+  # pressing a calibration button, hence its exposure as
+  # diagnostic. Expected order of magnitude: ~200 counts per gram.
+  #
+  # Sliding median over 5 readings 5 s apart: a bump on the
+  # tray or an isolated spike is rejected, and a value comes out every 10 s.
+  - platform: nau7802
+    id: brut
+    name: "Lecture brute"
+    entity_category: diagnostic
+    gain: 128
+    ldo_voltage: "3.0V"
+    samples_per_second: 10
+    update_interval: 5s
+    filters:
+      - median:
+          window_size: 5
+          send_every: 2
+      # Frozen ADC = UNKNOWN reading after 60 s, and the mass along with it.
+      # Without this, HA would keep the last mass forever, with no sign at all.
+      - timeout: 60s
+    # Timestamp of the last real conversion, read by the watchdog
+    # at the bottom of the file.
+    on_raw_value:
+      then:
+        - lambda: "id(derniere_lecture) = millis();"
+
+  # ---------------- Mass on the tray ----------------
+  # mass = (brut - zero) / comptes_par_gramme
+  #
+  # As long as the scale is not calibrated (counts per gram at 0), the
+  # mass is unknown rather than a number of counts disguised as grams.
+  # Same principle as the availability guard of the reservoir volumes.
+  #
+  # Publishing: as soon as the mass moves by 2 g, otherwise every 5 min.
+  # A jug at rest does not fill the recorder, a dose can be followed to the gram.
+  - platform: copy
+    source_id: brut
+    id: masse
+    name: "Masse"
+    icon: mdi:scale
+    device_class: weight
+    state_class: measurement
+    unit_of_measurement: "g"
+    accuracy_decimals: 0
+    filters:
+      - lambda: |-
+          const float cpg = id(comptes_par_gramme).state;
+          if (std::isnan(x) || std::isnan(cpg) || fabsf(cpg) < 1.0f) return NAN;
+          return (x - id(zero_brut).state) / cpg;
+      - or:
+          - throttle: 5min
+          - delta: 2.0
+
+  # ---------------- Volume left in the jug ----------------
+  # volume = (mass - empty jug tare) / product density
+  #
+  # Jug removed from the tray = UNKNOWN volume, not 0 L: an "empty jug"
+  # alert must not fire while it is being replaced. The threshold is
+  # half the tare - empty tray reads ~0 g, empty jug ~176 g.
+  - platform: copy
+    source_id: masse
+    id: volume
+    name: "Volume"
+    icon: mdi:bottle-tonic-outline
+    device_class: volume_storage
+    state_class: measurement
+    unit_of_measurement: "L"
+    accuracy_decimals: 2
+    filters:
+      - lambda: |-
+          const float tare = id(tare_bidon).state;
+          if (std::isnan(x) || x < tare * 0.5f) return NAN;
+          const float v = (x - tare) / id(densite).state;
+          return v < 0.0f ? 0.0f : v;
+
+  # ---------------- Network ----------------
+  # The XIAO is ~7 mm from a steel shelf: keep an eye on it from installation.
+  - platform: wifi_signal
+    name: "Signal WiFi"
+    entity_category: diagnostic
+    update_interval: 60s
+    filters:
+      - median:
+          window_size: 5
+          send_every: 5
+
+# -------------------------------------------------------------
+binary_sensor:
+  # Tells "jug removed" apart from "jug empty" in the dashboard, where the
+  # unknown volume alone does not say why it is unknown.
+  - platform: template
+    name: "Bidon present"
+    id: bidon_present
+    icon: mdi:bottle-tonic
+    lambda: |-
+      if (std::isnan(id(masse).state)) return {};
+      return id(masse).state > id(tare_bidon).state * 0.5f;
+    filters:
+      - delayed_on_off: 20s
+
+# -------------------------------------------------------------
+# Persistent settings, written by the buttons below but also
+# editable by hand: after a board replacement, copy back the
+# recorded values and the scale is accurate without putting anything back on the tray.
+number:
+  - platform: template
+    name: "Zero"
+    id: zero_brut
+    entity_category: config
+    icon: mdi:scale-balance
+    min_value: -8388608
+    max_value: 8388607
+    step: 1
+    initial_value: 0
+    restore_value: true
+    optimistic: true
+    mode: box
+
+  # Negative if the green and white wires of the load cell are swapped: the
+  # mass formula copes with it, nothing to rewire.
+  - platform: template
+    name: "Comptes par gramme"
+    id: comptes_par_gramme
+    entity_category: config
+    icon: mdi:chart-line-variant
+    min_value: -100000
+    max_value: 100000
+    step: 0.001
+    initial_value: 0
+    restore_value: true
+    optimistic: true
+    mode: box
+
+  # Known mass placed for calibration: a jug of water weighed on a
+  # kitchen scale. The closer it is to the real load (~6 kg),
+  # the better the slope is known where it is used.
+  - platform: template
+    name: "Masse etalon"
+    id: masse_etalon
+    entity_category: config
+    icon: mdi:weight-gram
+    unit_of_measurement: "g"
+    min_value: 100
+    max_value: 9000
+    step: 1
+    initial_value: 5000
+    restore_value: true
+    optimistic: true
+    mode: box
+
+  - platform: template
+    name: "Tare bidon"
+    id: tare_bidon
+    entity_category: config
+    icon: mdi:bottle-tonic-outline
+    unit_of_measurement: "g"
+    min_value: 0
+    max_value: 2000
+    step: 1
+    # Empty jug of the Bloom scale, weighed on 05/10/2026, cap on.
+    # STARTING value only: each scale then keeps its own.
+    initial_value: 176
+    restore_value: true
+    optimistic: true
+    mode: box
+
+  - platform: template
+    name: "Densite"
+    id: densite
+    entity_category: config
+    icon: mdi:water-opacity
+    unit_of_measurement: "g/L"
+    min_value: 800
+    max_value: 2000
+    step: 1
+    initial_value: ${densite}
+    restore_value: true
+    optimistic: true
+    mode: box
+
+# -------------------------------------------------------------
+# Calibration buttons, in this order. Before each press, wait for
+# the raw reading to settle (~30 s: the median covers 25 s).
+#
+#  1. Faire le zero    EMPTY tray, suction tube IN PLACE: it weighs
+#                      on the measurement, so it must be in the zero.
+#  2. Etalonner        reference mass on the tray, value typed into
+#                      "Masse etalon" AND CONFIRMED (Enter key) before
+#                      pressing: the button reads the field at the moment
+#                      of the press. Seen on 05/10/2026: typed then clicked
+#                      straight on the button, the value arrived 0.4 s
+#                      AFTER the press - the calibration would have used the old one.
+#  3. Tarer bidon vide an empty jug on the tray. Optional: the tare can
+#                      also be entered by hand.
+#
+# Each button refuses to act on an absurd reading rather than write
+# a wrong calibration: the previous value stays in place.
+button:
+  # Restarts the board, and so the NAU7802 initialisation, without unplugging USB.
+  - platform: restart
+    name: "Redemarrer"
+    entity_category: config
+
+  - platform: template
+    name: "Faire le zero"
+    icon: mdi:numeric-0-box-outline
+    entity_category: config
+    on_press:
+      - if:
+          condition:
+            lambda: "return !std::isnan(id(brut).state);"
+          then:
+            - number.set:
+                id: zero_brut
+                value: !lambda "return id(brut).state;"
+          else:
+            - logger.log:
+                level: WARN
+                format: "Zero refuse : aucune lecture de l'ADC"
+
+  # 10000 counts = ~50 g: below that, the button was pressed with an empty tray.
+  - platform: template
+    name: "Etalonner"
+    icon: mdi:scale
+    entity_category: config
+    on_press:
+      - if:
+          condition:
+            lambda: |-
+              return !std::isnan(id(brut).state)
+                  && fabsf(id(brut).state - id(zero_brut).state) > 10000.0f;
+          then:
+            - number.set:
+                id: comptes_par_gramme
+                value: !lambda "return (id(brut).state - id(zero_brut).state) / id(masse_etalon).state;"
+          else:
+            - logger.log:
+                level: WARN
+                format: "Etalonnage refuse : rien sur le plateau"
+
+  - platform: template
+    name: "Tarer bidon vide"
+    icon: mdi:bottle-tonic-outline
+    entity_category: config
+    on_press:
+      - if:
+          condition:
+            lambda: |-
+              return !std::isnan(id(masse).state)
+                  && id(masse).state > 50.0f && id(masse).state < 2000.0f;
+          then:
+            - number.set:
+                id: tare_bidon
+                value: !lambda "return id(masse).state;"
+          else:
+            - logger.log:
+                level: WARN
+                format: "Tare refusee : masse hors de 50 a 2000 g, ou balance pas etalonnee"

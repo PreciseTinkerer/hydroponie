@@ -1,0 +1,543 @@
+# =============================================================================
+#  Board C - doseur-nutriments
+#  ESP32 DevKit V1 (ESP32-WROOM-32) - 4 NKP-DA-S06B peristaltic pumps
+#  24 V / 0.15 A driven by 4 optoisolated D4184 MOSFET modules.
+#
+#  Principle: no pump can stay on. The GPIO switches are
+#  internal, they are never exposed to Home Assistant. Every start
+#  goes through a script or an automation that carries its own turn_off. A
+#  reboot during a dose turns everything off (restore_mode: ALWAYS_OFF).
+#
+#  The dosed volume is converted to a duration: duration = volume / calibrated flow rate.
+#  The flow rate of each pump is a persistent number, calibrated once
+#  (see the Maintenance tab of the dashboard).
+# =============================================================================
+
+esphome:
+  name: doseur-nutriments
+  friendly_name: Doseur
+
+esp32:
+  board: esp32dev
+  framework:
+    type: esp-idf
+
+logger:
+  level: INFO
+
+api:
+  encryption:
+    key: !secret api_encryption_key
+ota:
+  - platform: esphome
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: "Doseur Fallback Hotspot"
+    password: !secret wifi_password
+
+captive_portal:
+
+# -------------------------------------------------------------------------
+#  Dispensed totals, in mL. restore_value keeps the counter across
+#  reboots: this is how we know when a jug is getting close to empty.
+# -------------------------------------------------------------------------
+globals:
+  - id: total_micro
+    type: float
+    restore_value: true
+    initial_value: '0'
+  - id: total_grow
+    type: float
+    restore_value: true
+    initial_value: '0'
+  - id: total_bloom
+    type: float
+    restore_value: true
+    initial_value: '0'
+  - id: total_ph
+    type: float
+    restore_value: true
+    initial_value: '0'
+
+# -------------------------------------------------------------------------
+#  MOSFET outputs
+#
+#  GPIO26 / 25 / 33 / 32: four consecutive pins on the same edge of the
+#  DevKit V1, none is a strapping pin, none is input-only, none
+#  is high at boot. GPIO21 / 22 stay free for the EZO I2C bus.
+#
+#  The order does not follow the nutrient order: it comes from the layout plan
+#  of the veroboard, where each jumper goes to the GPIO closest to its module.
+#  With the board placed USB up, the four GPIOs land on rows 11 to 14.
+#
+#  ASSIGNMENT CHECKED PUMP BY PUMP on 20/08/2026, by pressing each
+#  "Amorcer" button and watching which pump runs. Grow and Bloom were
+#  crossed compared to the plan: GPIO25 and GPIO33 were swapped here rather
+#  than desoldering two jumpers. This assignment is therefore the real
+#  wiring, not the theory of the plan - do not "correct" it from the schematic.
+#
+#  CAUTION - two points to check at first assembly:
+#   1. Module polarity. Many optoisolated D4184 boards are active
+#      LOW. If the pump runs as soon as power is applied, add
+#      inverted: true on the pin concerned.
+#   2. Floating state at boot. Fit a 10k pull-down between the module input
+#      and GND (or a pull-up to 3V3 if the module is active low).
+# -------------------------------------------------------------------------
+switch:
+  - platform: gpio
+    pin: GPIO26          # row 11 - Micro pump
+    id: sw_micro
+    internal: true
+    restore_mode: ALWAYS_OFF
+  - platform: gpio
+    pin: GPIO25          # row 12 - Grow pump
+    id: sw_grow
+    internal: true
+    restore_mode: ALWAYS_OFF
+  - platform: gpio
+    pin: GPIO33          # row 13 - Bloom pump
+    id: sw_bloom
+    internal: true
+    restore_mode: ALWAYS_OFF
+  - platform: gpio
+    pin: GPIO32          # row 14 - pH Down pump
+    id: sw_ph
+    internal: true
+    restore_mode: ALWAYS_OFF
+
+# -------------------------------------------------------------------------
+#  Calibrated flow rates and volumes to dose
+#
+#  The default flow rate of 40 mL/min is a starting value, NOT a
+#  specification. Calibration: "Amorcer" button, collect the liquid, then
+#  flow rate = volume / (priming duration in minutes).
+#
+#  The duration is adjustable: without a fine graduated cylinder, a larger volume
+#  reads with much less relative error in a kitchen measuring cup. The
+#  dashboard shows the division to do, computed from the set duration.
+# -------------------------------------------------------------------------
+number:
+
+  # ---- Priming duration, shared by the four pumps ----
+  # 300 s by default: at 40 mL/min this gives 200 mL, at 80 mL/min 400 mL.
+  # Adjust after a first test, to aim for a volume that is easy to read.
+  - platform: template
+    name: "Duree amorcage"
+    id: duree_amorcage
+    entity_category: config
+    icon: mdi:timer-sand
+    unit_of_measurement: "s"
+    min_value: 10
+    max_value: 900
+    step: 10
+    initial_value: 300
+    optimistic: true
+    restore_value: true
+    mode: box
+
+  # ---- Flow rates (configuration, calibrated once) ----
+  - platform: template
+    name: "Debit Micro"
+    id: debit_micro
+    entity_category: config
+    icon: mdi:speedometer
+    unit_of_measurement: "mL/min"
+    min_value: 1
+    max_value: 200
+    step: 0.5
+    initial_value: 40
+    optimistic: true
+    restore_value: true
+    mode: box
+
+  - platform: template
+    name: "Debit Grow"
+    id: debit_grow
+    entity_category: config
+    icon: mdi:speedometer
+    unit_of_measurement: "mL/min"
+    min_value: 1
+    max_value: 200
+    step: 0.5
+    initial_value: 40
+    optimistic: true
+    restore_value: true
+    mode: box
+
+  - platform: template
+    name: "Debit Bloom"
+    id: debit_bloom
+    entity_category: config
+    icon: mdi:speedometer
+    unit_of_measurement: "mL/min"
+    min_value: 1
+    max_value: 200
+    step: 0.5
+    initial_value: 40
+    optimistic: true
+    restore_value: true
+    mode: box
+
+  - platform: template
+    name: "Debit pH Down"
+    id: debit_ph
+    entity_category: config
+    icon: mdi:speedometer
+    unit_of_measurement: "mL/min"
+    min_value: 1
+    max_value: 200
+    step: 0.5
+    initial_value: 40
+    optimistic: true
+    restore_value: true
+    mode: box
+
+  # ---- Volumes to dose ----
+  - platform: template
+    name: "Volume Micro"
+    id: vol_micro
+    icon: mdi:cup-water
+    unit_of_measurement: "mL"
+    min_value: 0
+    max_value: 500
+    step: 1
+    initial_value: 0
+    optimistic: true
+    restore_value: true
+    mode: box
+
+  - platform: template
+    name: "Volume Grow"
+    id: vol_grow
+    icon: mdi:cup-water
+    unit_of_measurement: "mL"
+    min_value: 0
+    max_value: 500
+    step: 1
+    initial_value: 0
+    optimistic: true
+    restore_value: true
+    mode: box
+
+  - platform: template
+    name: "Volume Bloom"
+    id: vol_bloom
+    icon: mdi:cup-water
+    unit_of_measurement: "mL"
+    min_value: 0
+    max_value: 500
+    step: 1
+    initial_value: 0
+    optimistic: true
+    restore_value: true
+    mode: box
+
+  - platform: template
+    name: "Volume pH Down"
+    id: vol_ph
+    icon: mdi:cup-water
+    unit_of_measurement: "mL"
+    min_value: 0
+    max_value: 100
+    step: 0.5
+    initial_value: 0
+    optimistic: true
+    restore_value: true
+    mode: box
+
+# -------------------------------------------------------------------------
+#  Dosing scripts
+#
+#  mode: single - a second press while a dose is running is ignored, so the
+#  pump cannot double its dose. The lambda guard prevents a
+#  division by zero and presses with nothing to dose.
+#  These scripts can be interrupted by the "Tout arreter" button (script.stop).
+# -------------------------------------------------------------------------
+script:
+
+  - id: dose_micro
+    mode: single
+    then:
+      - if:
+          condition:
+            lambda: "return id(vol_micro).state >= 0.5f && id(debit_micro).state >= 1.0f;"
+          then:
+            - switch.turn_on: sw_micro
+            - delay: !lambda "return (uint32_t)(id(vol_micro).state / id(debit_micro).state * 60000.0f);"
+            - switch.turn_off: sw_micro
+            - lambda: "id(total_micro) += id(vol_micro).state;"
+            - component.update: tot_micro
+
+  - id: dose_grow
+    mode: single
+    then:
+      - if:
+          condition:
+            lambda: "return id(vol_grow).state >= 0.5f && id(debit_grow).state >= 1.0f;"
+          then:
+            - switch.turn_on: sw_grow
+            - delay: !lambda "return (uint32_t)(id(vol_grow).state / id(debit_grow).state * 60000.0f);"
+            - switch.turn_off: sw_grow
+            - lambda: "id(total_grow) += id(vol_grow).state;"
+            - component.update: tot_grow
+
+  - id: dose_bloom
+    mode: single
+    then:
+      - if:
+          condition:
+            lambda: "return id(vol_bloom).state >= 0.5f && id(debit_bloom).state >= 1.0f;"
+          then:
+            - switch.turn_on: sw_bloom
+            - delay: !lambda "return (uint32_t)(id(vol_bloom).state / id(debit_bloom).state * 60000.0f);"
+            - switch.turn_off: sw_bloom
+            - lambda: "id(total_bloom) += id(vol_bloom).state;"
+            - component.update: tot_bloom
+
+  - id: dose_ph
+    mode: single
+    then:
+      - if:
+          condition:
+            lambda: "return id(vol_ph).state >= 0.5f && id(debit_ph).state >= 1.0f;"
+          then:
+            - switch.turn_on: sw_ph
+            - delay: !lambda "return (uint32_t)(id(vol_ph).state / id(debit_ph).state * 60000.0f);"
+            - switch.turn_off: sw_ph
+            - lambda: "id(total_ph) += id(vol_ph).state;"
+            - component.update: tot_ph
+
+  # ---- Priming / calibration ----
+  # A SCRIPT and not a button on_press: the delay must be cancellable.
+  # While it lived in the button, "Tout arreter" did turn the output off
+  # but left the timer running - and the timer ran its turn_off at
+  # its own deadline, so right in the middle of the NEXT priming.
+  #
+  # Seen on 11/09/2026: four primings set to 600 s, cut at 283,
+  # 225, 240 and 248 s. Each stop fell less than half a second from
+  # the deadline of the PREVIOUS press. A shortened priming skews the
+  # calibration downward: the collected volume matches less
+  # time than the time it is divided by.
+  #
+  # mode: single, like the doses: a second press while a pump
+  # is running is ignored, rather than stacking one more timer.
+  - id: amorcer_micro
+    mode: single
+    then:
+      - switch.turn_on: sw_micro
+      - delay: !lambda "return (uint32_t)(id(duree_amorcage).state * 1000.0f);"
+      - switch.turn_off: sw_micro
+
+  - id: amorcer_grow
+    mode: single
+    then:
+      - switch.turn_on: sw_grow
+      - delay: !lambda "return (uint32_t)(id(duree_amorcage).state * 1000.0f);"
+      - switch.turn_off: sw_grow
+
+  - id: amorcer_bloom
+    mode: single
+    then:
+      - switch.turn_on: sw_bloom
+      - delay: !lambda "return (uint32_t)(id(duree_amorcage).state * 1000.0f);"
+      - switch.turn_off: sw_bloom
+
+  - id: amorcer_ph
+    mode: single
+    then:
+      - switch.turn_on: sw_ph
+      - delay: !lambda "return (uint32_t)(id(duree_amorcage).state * 1000.0f);"
+      - switch.turn_off: sw_ph
+
+# -------------------------------------------------------------------------
+#  Buttons
+#
+#  The buttons only start a script - none carries a delay. A
+#  delay placed directly in an on_press cannot be cancelled by anything: neither
+#  script.stop, nor a new press. This is what skewed the primings
+#  until 11/09/2026.
+#
+#  Priming: duration read from the number "Duree amorcage". It is also the
+#  calibration measurement - the collected volume divided by the duration in
+#  minutes gives the flow rate.
+#  The primed volume is not counted in the totals: it is
+#  liquid that does not go into the reservoir.
+# -------------------------------------------------------------------------
+button:
+
+  # ---- Dose ----
+  - platform: template
+    name: "Doser Micro"
+    icon: mdi:play-circle
+    on_press:
+      - script.execute: dose_micro
+
+  - platform: template
+    name: "Doser Grow"
+    icon: mdi:play-circle
+    on_press:
+      - script.execute: dose_grow
+
+  - platform: template
+    name: "Doser Bloom"
+    icon: mdi:play-circle
+    on_press:
+      - script.execute: dose_bloom
+
+  - platform: template
+    name: "Doser pH Down"
+    icon: mdi:play-circle
+    on_press:
+      - script.execute: dose_ph
+
+  # ---- Priming / calibration ----
+  # Duration set by the number "Duree amorcage". The button only starts
+  # the script: the script carries the delay, and that is what makes it
+  # cancellable by "Tout arreter". See the script comment.
+  - platform: template
+    name: "Amorcer Micro"
+    icon: mdi:water-sync
+    on_press:
+      - script.execute: amorcer_micro
+
+  - platform: template
+    name: "Amorcer Grow"
+    icon: mdi:water-sync
+    on_press:
+      - script.execute: amorcer_grow
+
+  - platform: template
+    name: "Amorcer Bloom"
+    icon: mdi:water-sync
+    on_press:
+      - script.execute: amorcer_bloom
+
+  - platform: template
+    name: "Amorcer pH Down"
+    icon: mdi:water-sync
+    on_press:
+
+      - script.execute: amorcer_ph
+  # ---- Emergency stop ----
+  # The scripts are stopped BEFORE the outputs are turned off: a stopped
+  # script turns nothing back on, but the reverse order would leave a window.
+  - platform: template
+    name: "Tout arreter"
+    icon: mdi:stop-circle
+    on_press:
+      - script.stop: dose_micro
+      - script.stop: dose_grow
+      - script.stop: dose_bloom
+      - script.stop: dose_ph
+      - script.stop: amorcer_micro
+      - script.stop: amorcer_grow
+      - script.stop: amorcer_bloom
+      - script.stop: amorcer_ph
+      - switch.turn_off: sw_micro
+      - switch.turn_off: sw_grow
+      - switch.turn_off: sw_bloom
+      - switch.turn_off: sw_ph
+
+  # ---- Totals reset (jug change) ----
+  - platform: template
+    name: "RAZ des totaux"
+    entity_category: config
+    icon: mdi:restart
+    on_press:
+      - lambda: |-
+          id(total_micro) = 0;
+          id(total_grow)  = 0;
+          id(total_bloom) = 0;
+          id(total_ph)    = 0;
+      - component.update: tot_micro
+      - component.update: tot_grow
+      - component.update: tot_bloom
+      - component.update: tot_ph
+
+# -------------------------------------------------------------------------
+#  State feedback
+#
+#  The binary_sensors show which pump is running without exposing a
+#  controllable switch. The sequencing scripts on the Home Assistant side use
+#  them to wait for the end of a dose before starting the next one.
+# -------------------------------------------------------------------------
+binary_sensor:
+  - platform: status
+    name: "Statut"
+
+  - platform: template
+    name: "Micro en cours"
+    icon: mdi:pump
+    lambda: "return id(sw_micro).state;"
+
+  - platform: template
+    name: "Grow en cours"
+    icon: mdi:pump
+    lambda: "return id(sw_grow).state;"
+
+  - platform: template
+    name: "Bloom en cours"
+    icon: mdi:pump
+    lambda: "return id(sw_bloom).state;"
+
+  - platform: template
+    name: "pH Down en cours"
+    icon: mdi:pump
+    lambda: "return id(sw_ph).state;"
+
+# -------------------------------------------------------------------------
+#  Dispensed totals
+#
+#  state_class: total_increasing - without it no long-term statistics
+#  are computed and the history disappears at the recorder purge (30 d).
+#  update_interval: never - the value only changes at the end of a dose, it
+#  is published explicitly by component.update.
+# -------------------------------------------------------------------------
+sensor:
+  - platform: template
+    name: "Total Micro"
+    id: tot_micro
+    unit_of_measurement: "mL"
+    icon: mdi:beaker-outline
+    accuracy_decimals: 0
+    state_class: total_increasing
+    update_interval: never
+    lambda: "return id(total_micro);"
+
+  - platform: template
+    name: "Total Grow"
+    id: tot_grow
+    unit_of_measurement: "mL"
+    icon: mdi:beaker-outline
+    accuracy_decimals: 0
+    state_class: total_increasing
+    update_interval: never
+    lambda: "return id(total_grow);"
+
+  - platform: template
+    name: "Total Bloom"
+    id: tot_bloom
+    unit_of_measurement: "mL"
+    icon: mdi:beaker-outline
+    accuracy_decimals: 0
+    state_class: total_increasing
+    update_interval: never
+    lambda: "return id(total_bloom);"
+
+  - platform: template
+    name: "Total pH Down"
+    id: tot_ph
+    unit_of_measurement: "mL"
+    icon: mdi:beaker-outline
+    accuracy_decimals: 1
+    state_class: total_increasing
+    update_interval: never
+    lambda: "return id(total_ph);"
+
+  - platform: wifi_signal
+    name: "Signal WiFi"
+    entity_category: diagnostic
+    update_interval: 60s

@@ -1,0 +1,7 @@
+Modèle 3D d'Adafruit Industries (pompe péristaltique), repris tel quel, sans retouche de forme, depuis les fichiers
+CAO publiés par Adafruit (github.com/adafruit/Adafruit_CAD_Parts). Il reste soumis à la licence de ce dépôt ;
+les licences de ce dépôt-ci ne s'y appliquent pas.
+
+3D model by Adafruit Industries (peristaltic pump), used as is, shape unchanged, from the CAD files published by
+Adafruit (github.com/adafruit/Adafruit_CAD_Parts). It remains under the licence of that repository; the licences
+of this repository do not apply to it.

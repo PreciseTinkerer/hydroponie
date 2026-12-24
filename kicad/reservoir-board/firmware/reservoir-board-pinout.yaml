@@ -1,0 +1,82 @@
+# =============================================================================
+#  Reservoir board v2 - PINOUT VALIDATION, not a service firmware.
+#  All the pins of the board (branch carte-puissance-gauche, 12/11/2026)
+#  declared once, so that ESPHome flags a reserved pin, a strapping
+#  pin or a double use BEFORE the boards are ordered.
+#  ESP32-C6-MINI-1 module (4 MB flash in the package). No Wi-Fi, no API.
+#  Compiles with no error or warning on 13/11/2026 (ESPHome 2026.10.2), outside the
+#  esphome/ folder so that the Device Builder does not list it:
+#    esphome compile <copy outside the repo>/carte-reservoir-brochage.yaml
+#
+#   pin     GPIO     role
+#    5      GPIO2    valve current (BTT6050 IS, ADC1_CH2)
+#    6      GPIO3    valve command
+#    9      GPIO4    pump current (ADC1_CH4)          strapping (SDIO), no effect
+#   10      GPIO5    pump command, R41 to ground      strapping (SDIO), no effect
+#   12      GPIO0    24 V (divider)           ADC1_CH0
+#   13      GPIO1    4-20 mA loop             ADC1_CH1
+#   15      GPIO6    XKC 12 V (divider)       ADC1_CH6
+#   16      GPIO7    XKC HAUT (high)
+#   17/18   GPIO12/13 USB D- / D+ (native USB, logger on it)
+#   19      GPIO14   XKC BAS (low)
+#   20      GPIO15   FREE (strapping pin)
+#   22      GPIO8    pulled to 3.3 V by R9 (strapping), free
+#   23      GPIO9    BOOT button
+#   24      GPIO18   1-Wire DS18B20
+#   25-29   GPIO19-23 display: MOSI, SCK, CS, D/C, RES
+#   30      GPIO17   display: BUSY (RXD0)
+#   31      GPIO16   status LED (TXD0)
+# =============================================================================
+
+esphome:
+  name: carte-reservoir-brochage
+
+esp32:
+  variant: esp32c6
+  flash_size: 4MB
+  framework:
+    type: esp-idf
+
+# UART0 (GPIO16 / 17) drives the LED and the display: log on the native USB
+logger:
+  hardware_uart: USB_SERIAL_JTAG
+
+sensor:
+  - {platform: adc, pin: GPIO0, name: "Tension 24 V", attenuation: 12db}
+  - {platform: adc, pin: GPIO1, name: "Boucle 4-20 mA", attenuation: 12db}
+  - {platform: adc, pin: GPIO2, name: "Courant vanne", attenuation: 12db}
+  # GPIO4 / GPIO5: strapping pins (MTMS / MTDI), they only set the edge of the SDIO slave, unused
+  - {platform: adc, pin: {number: GPIO4, ignore_strapping_warning: true}, name: "Courant pompe", attenuation: 12db}
+  - {platform: adc, pin: GPIO6, name: "Tension 12 V", attenuation: 12db}
+  - platform: dallas_temp
+    name: "Temperature"
+
+one_wire:
+  - platform: gpio
+    pin: GPIO18
+
+switch:
+  - {platform: gpio, pin: GPIO3, id: vanne, name: "Vanne", restore_mode: ALWAYS_OFF}
+  - {platform: gpio, pin: {number: GPIO5, ignore_strapping_warning: true}, id: pompe, name: "Pompe", restore_mode: ALWAYS_OFF}
+
+binary_sensor:
+  - {platform: gpio, pin: GPIO7, name: "XKC haut"}
+  - {platform: gpio, pin: GPIO14, name: "XKC bas"}
+  - platform: gpio
+    pin: {number: GPIO9, inverted: true, ignore_strapping_warning: true}   # BOOT button, pulled to 3.3 V (R8)
+    name: "Bouton BOOT"
+
+status_led:
+  pin: GPIO16
+
+spi:
+  clk_pin: GPIO20
+  mosi_pin: GPIO19
+
+display:
+  - platform: epaper_spi
+    model: waveshare-2.13in-v3
+    cs_pin: GPIO21
+    dc_pin: GPIO22
+    reset_pin: GPIO23
+    busy_pin: GPIO17

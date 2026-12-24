@@ -1,0 +1,415 @@
+# =============================================================================
+#  Hydroponics log: logbook anchor and monitoring automations
+#  "Journal - ..."
+# =============================================================================
+
+# Anchor entity of the hydroponics log: never modified, so no
+# spurious state change in the logbook. The automations write to it
+# via logbook.log, and the dashboard logbook card filters on it only.
+input_text:
+  journal_hydroponie:
+    name: Journal hydroponie
+    icon: mdi:notebook-outline
+
+# =============================================================================
+#  HYDROPONICS LOG — monitoring automations
+#
+#  Each one writes ONE line to the log via logbook.log, anchored on
+#  input_text.journal_hydroponie. The logbook card of the General tab
+#  filters on this entity only, so nothing else shows up there.
+# =============================================================================
+automation:
+  - id: '1790000001'
+    alias: Journal - vanne de remplissage ouverte trop longtemps
+    description: 'Une vanne Sonoff qui reste ouverte au-dela de 20 min signale soit un
+      volume cible jamais atteint, soit un debit nul, soit un debordement en cours.
+
+      '
+    mode: single
+    max_exceeded: silent
+    variables:
+      libelles:
+        A: Réservoir A
+        C: Réservoir C
+    triggers:
+    - trigger: state
+      entity_id: binary_sensor.valve_reservoir_a_valve_work_state
+      to: 'on'
+      for: '00:20:00'
+      id: A
+    - trigger: state
+      entity_id: binary_sensor.valve_reservoir_c_valve_work_state
+      to: 'on'
+      for: '00:20:00'
+      id: C
+    conditions: []
+    actions:
+    - action: logbook.log
+      data:
+        name: '{{ libelles[trigger.id] }}'
+        message: 'Vanne ouverte depuis 20 min — débit nul ou débordement possible'
+        entity_id: input_text.journal_hydroponie
+
+  - id: '1790000002'
+    alias: Journal - niveau bas persistant apres appoint
+    description: 'L''appoint se declenche a 5 min de niveau bas. Si le niveau est toujours
+      bas 30 min plus tard, l''appoint n''a pas fonctionne : vanne fermee, arrivee d''eau
+      coupee, ou capteur en defaut.
+
+      '
+    mode: single
+    max_exceeded: silent
+    variables:
+      libelles:
+        A: Réservoir A
+        C: Réservoir C
+    triggers:
+    - trigger: state
+      entity_id: binary_sensor.hydroponie_reservoir_reservoir_a_niveau_bas
+      to: 'on'
+      for: '00:30:00'
+      id: A
+    - trigger: state
+      entity_id: binary_sensor.hydroponie_reservoir_reservoir_c_niveau_bas
+      to: 'on'
+      for: '00:30:00'
+      id: C
+    conditions: []
+    actions:
+    - action: logbook.log
+      data:
+        name: '{{ libelles[trigger.id] }}'
+        message: 'Toujours en niveau bas 30 min après le déclenchement de l''appoint —
+          vérifier la vanne et l''arrivée d''eau'
+        entity_id: input_text.journal_hydroponie
+
+  - id: '1790000003'
+    alias: Journal - puisard en niveau haut
+    description: 'Le puisard est le seul point de l''installation equipe d''un capteur
+      de niveau haut. Un declenchement signale un drain bouche ou une pompe de reprise
+      arretee.
+
+      '
+    mode: single
+    max_exceeded: silent
+    triggers:
+    - trigger: state
+      entity_id: binary_sensor.hydroponie_puisard_1_puisard_1_niveau_haut
+      to: 'on'
+    conditions: []
+    actions:
+    - action: logbook.log
+      data:
+        name: Puisard 1
+        message: 'Niveau haut atteint — risque de débordement, vérifier le drain et la
+          pompe de reprise'
+        entity_id: input_text.journal_hydroponie
+
+  - id: '1790000004'
+    alias: Journal - pompe a air alimentee sans consommation
+    description: 'Une pompe a air sous tension doit tirer plus de 0.8 W. En dessous, elle
+      est debranchee, grippee, ou son membrane est percee.
+
+      entity_id historiques : tunnel_1 = Puisard 1, bucket_1 = Reservoir C.
+
+      '
+    mode: single
+    max_exceeded: silent
+    variables:
+      interrupteurs:
+        Tour 1: switch.tour_1_pompe_air
+        Tour 2: switch.tour_2_pompe_air
+        Tour 3: switch.tour_3_pompe_air
+        Puisard 1: switch.tunnel_1_pompe_air
+        Réservoir C: switch.bucket_1_pompe_air
+    triggers:
+    - trigger: numeric_state
+      entity_id: sensor.tour_1_pompe_air_puissance
+      below: 0.8
+      for: '00:05:00'
+      id: Tour 1
+    - trigger: numeric_state
+      entity_id: sensor.tour_2_pompe_air_puissance
+      below: 0.8
+      for: '00:05:00'
+      id: Tour 2
+    - trigger: numeric_state
+      entity_id: sensor.tour_3_pompe_air_puissance
+      below: 0.8
+      for: '00:05:00'
+      id: Tour 3
+    - trigger: numeric_state
+      entity_id: sensor.tunnel_1_pompe_air_puissance
+      below: 0.8
+      for: '00:05:00'
+      id: Puisard 1
+    - trigger: numeric_state
+      entity_id: sensor.bucket_1_pompe_air_puissance
+      below: 0.8
+      for: '00:05:00'
+      id: Réservoir C
+    conditions:
+    - condition: template
+      value_template: '{{ is_state(interrupteurs[trigger.id], ''on'') }}'
+    actions:
+    - action: logbook.log
+      data:
+        name: '{{ trigger.id }}'
+        message: 'Pompe à air alimentée mais ne tire que {{ trigger.to_state.state }} W
+          (seuil 0.8 W) — vérifier la pompe'
+        entity_id: input_text.journal_hydroponie
+
+  - id: '1790000005'
+    alias: Journal - carte de mesure hors ligne
+    description: 'La carte board-temperature-niveau porte les sondes DS18B20 et les capteurs
+      ultrason A02YYUW des deux reservoirs. Hors ligne, il ne reste que les contacteurs
+      de niveau bas cables sur le Shelly Reservoir C.
+
+      Remplace l''ancienne carte hydroponie-1, retiree du registre le 05/08/2026.
+
+      '
+    mode: single
+    max_exceeded: silent
+    triggers:
+    - trigger: state
+      entity_id: sensor.board_temperature_niveau_hauteur_d_eau_reservoir_a
+      to: unavailable
+      for: '00:15:00'
+    conditions: []
+    actions:
+    - action: logbook.log
+      data:
+        name: Carte de mesure
+        message: 'Hors ligne depuis 15 min — plus aucune mesure de hauteur d''eau ni de
+          température sur les réservoirs A et C'
+        entity_id: input_text.journal_hydroponie
+
+  - id: '1790000009'
+    alias: Journal - contacteurs de niveau bas perdus
+    description: 'Les contacteurs de niveau bas des reservoirs A et C sont cables sur le
+      Shelly "Reservoir C". S''ils deviennent inexploitables, les deux automatisations
+      d''appoint automatique ne peuvent plus se declencher : les reservoirs ne seront
+      plus remplis, sans aucun signal. C''est l''alerte la plus critique de l''installation.
+
+      VERIFICATION PERIODIQUE et non declencheur d''etat : quand le Shelly est deja
+      muet au demarrage de HA, l''integration ne cree pas ses entites du tout. Il n''y
+      a alors aucune transition vers unavailable a intercepter, et un declencheur
+      d''etat resterait silencieux. Le sondage couvre les deux cas, entite absente
+      comme entite indisponible.
+
+      Anti-repetition : rappel au maximum toutes les 6 h tant que la panne dure.
+
+      '
+    mode: single
+    max_exceeded: silent
+    variables:
+      # states() returns 'unknown' for an entity that does not exist: a single test
+      # therefore covers absence and unavailability.
+      perdus: >-
+        {% set ns = namespace(l=[]) %}
+        {% if states('binary_sensor.hydroponie_reservoir_reservoir_a_niveau_bas')
+              in ['unavailable','unknown','none'] %}{% set ns.l = ns.l + ['A'] %}{% endif %}
+        {% if states('binary_sensor.hydroponie_reservoir_reservoir_c_niveau_bas')
+              in ['unavailable','unknown','none'] %}{% set ns.l = ns.l + ['C'] %}{% endif %}
+        {{ ns.l | join(' et ') }}
+    triggers:
+    - trigger: time_pattern
+      minutes: /15
+    conditions:
+    - condition: template
+      value_template: '{{ perdus | length > 0 }}'
+    - condition: template
+      value_template: '{{ this.attributes.last_triggered is none or (now() - this.attributes.last_triggered).total_seconds()
+        > 21600 }}'
+    actions:
+    - action: logbook.log
+      data:
+        name: Contacteurs de niveau
+        message: 'Réservoir {{ perdus }} : contacteur de niveau bas inexploitable — APPOINT
+          AUTOMATIQUE AVEUGLE, vérifier le Shelly « Réservoir C »'
+        entity_id: input_text.journal_hydroponie
+    - action: notify.mobile_app_telephone
+      data:
+        title: Appoint automatique aveugle
+        message: 'Réservoir {{ perdus }} : le contacteur de niveau bas ne répond plus.
+          Le réservoir ne sera plus rempli automatiquement.'
+
+  - id: '1790000010'
+    alias: Journal - contacteurs de niveau revenus
+    description: 'Ferme la boucle de l''alerte precedente : signale le retour des
+      contacteurs, donc le retablissement de l''appoint automatique.
+
+      Le declencheur porte sur les etats reels on/off, ce qui capte aussi bien la
+      reconnexion d''une entite existante que la recreation d''une entite absente.
+
+      '
+    mode: single
+    max_exceeded: silent
+    variables:
+      libelles:
+        A: Réservoir A
+        C: Réservoir C
+    triggers:
+    - trigger: state
+      entity_id: binary_sensor.hydroponie_reservoir_reservoir_a_niveau_bas
+      to:
+      - 'on'
+      - 'off'
+      from:
+      - unavailable
+      - unknown
+      id: A
+    - trigger: state
+      entity_id: binary_sensor.hydroponie_reservoir_reservoir_c_niveau_bas
+      to:
+      - 'on'
+      - 'off'
+      from:
+      - unavailable
+      - unknown
+      id: C
+    conditions: []
+    actions:
+    - action: logbook.log
+      data:
+        name: '{{ libelles[trigger.id] }}'
+        message: 'Contacteur de niveau bas de nouveau opérationnel — appoint automatique
+          rétabli'
+        entity_id: input_text.journal_hydroponie
+
+  - id: '1790000006'
+    alias: Journal - temperature de culture au-dessus du seuil tomates
+    description: 'Au-dela de 32 C la coloration des fruits s''arrete et la pollinisation
+      chute. Brumiser sans ventilation suffisante favorise les maladies fongiques :
+      privilegier une toile d''ombrage 30-40 % associee a de la ventilation.
+
+      '
+    mode: single
+    max_exceeded: silent
+    triggers:
+    - trigger: numeric_state
+      entity_id: sensor.outdoor_sensor_temperature
+      above: 32
+      for: '00:15:00'
+    conditions: []
+    actions:
+    - action: logbook.log
+      data:
+        name: Climat culture
+        message: '{{ trigger.to_state.state }} °C depuis 15 min — au-delà du seuil tomates
+          de 32 °C, envisager toile d''ombrage et ventilation plutôt que brumisation'
+        entity_id: input_text.journal_hydroponie
+
+  - id: '1790000007'
+    alias: Journal - batterie de vanne faible
+    description: 'Une vanne Sonoff a plat ne se ferme plus au volume cible et laisse
+      le reservoir deborder.
+
+      '
+    mode: single
+    max_exceeded: silent
+    triggers:
+    - trigger: numeric_state
+      entity_id:
+      - sensor.valve_reservoir_a_battery
+      - sensor.valve_reservoir_c_battery
+      - sensor.valve_misting_battery
+      - sensor.valve_spare_battery
+      - sensor.irrigation_gouttes_a_gouttes_battery
+      below: 20
+    conditions: []
+    actions:
+    - action: logbook.log
+      data:
+        name: Batterie vanne
+        message: '{{ trigger.to_state.name }} — {{ trigger.to_state.state }} %, remplacer
+          les piles avant le prochain appoint'
+        entity_id: input_text.journal_hydroponie
+
+  - id: '1790000008'
+    alias: Journal - Shelly redemarrage requis
+    description: 'Un Shelly qui reclame un redemarrage a une configuration en attente ;
+      ses relais peuvent ne plus repondre aux commandes.
+
+      Les cinq modules sont surveilles. Les quatre entites autres que celle de la Tour 1
+      etaient desactivees dans le registre, elles ont ete reactivees le 19/08/2026.
+
+      '
+    mode: single
+    max_exceeded: silent
+    triggers:
+    - trigger: state
+      entity_id: binary_sensor.shelly2pmg4_tower_1_redemarrage_requis
+      to: 'on'
+      for: '00:05:00'
+      id: Tour 1
+    - trigger: state
+      entity_id: binary_sensor.shelly2pmg4_tower_2_redemarrage_requis
+      to: 'on'
+      for: '00:05:00'
+      id: Tour 2
+    - trigger: state
+      entity_id: binary_sensor.tour_3_redemarrage_requis
+      to: 'on'
+      for: '00:05:00'
+      id: Tour 3
+    - trigger: state
+      entity_id: binary_sensor.hydroponie_puisard_1_redemarrage_requis
+      to: 'on'
+      for: '00:05:00'
+      id: Puisard 1
+    - trigger: state
+      entity_id: binary_sensor.hydroponie_reservoir_redemarrage_requis
+      to: 'on'
+      for: '00:05:00'
+      id: Réservoir C
+    conditions: []
+    actions:
+    - action: logbook.log
+      data:
+        name: 'Shelly {{ trigger.id }}'
+        message: 'Redémarrage requis — configuration en attente, les relais peuvent ne
+          plus répondre'
+        entity_id: input_text.journal_hydroponie
+
+  - id: '1790000011'
+    alias: Journal - signal WiFi faible sur le Shelly des contacteurs
+    description: 'Le module contacteurs porte les deux contacteurs de
+      niveau bas : c''est le point unique de defaillance de tout l''appoint automatique.
+
+      Releve du 10/09/2026 : -90 dBm, contre -56 a -63 dBm sur les trois autres Shelly
+      du meme point d''acces. A ce niveau la liaison decroche par intermittence — 14
+      disparitions en 24 h, sans un seul redemarrage de l''appareil. Le seuil de -80 dBm
+      est celui deja retenu pour les cartes ESPHome du projet.
+
+      Le declencheur se rearme a chaque retour au-dessus de -80 dBm, ce qui arrive
+      plusieurs fois par heure : le signal oscille autour du seuil au lieu d''y
+      rester franchement en dessous. C''est l''anti-repetition de 6 h portee par la
+      condition, et non le declencheur, qui garantit une seule entree par episode.
+      Le for de 2 min ecarte un creux isole ; il est volontairement court, car
+      chaque passage en unavailable remet son compteur a zero et un for long ne se
+      declencherait jamais sur un appareil qui decroche.
+
+      '
+    mode: single
+    max_exceeded: silent
+    triggers:
+    - trigger: numeric_state
+      entity_id: sensor.hydroponie_reservoir_force_du_signal
+      below: -80
+      for: '00:02:00'
+    conditions:
+    # Anti-repeat, same rule as the lost-switches alert: the signal
+    # oscillates around the threshold and goes back above -80 several times per
+    # hour, so the trigger rearms constantly. Without this guard,
+    # four entries in thirty minutes - seen on 10/09/2026.
+    - condition: template
+      value_template: '{{ this.attributes.last_triggered is none or (now() - this.attributes.last_triggered).total_seconds()
+        > 21600 }}'
+    actions:
+    - action: logbook.log
+      data:
+        name: Réservoir C
+        message: 'Signal WiFi à {{ states(''sensor.hydroponie_reservoir_force_du_signal'')
+          }} dBm — sous le seuil de -80, les contacteurs de niveau vont décrocher'
+        entity_id: input_text.journal_hydroponie
